@@ -159,3 +159,16 @@ In [KaraokeReconciliationService](file:///Users/mac/Documents/workspace/workspac
 - **Invariant**: The browser client **must not** emit a track advancement or completion mutation to the server.
 - **Authority**: Natural track completion remains strictly owned by `KaraokePlaybackScheduler` and `KaraokePlaybackWorker` on the server, coordinated by `playbackVersion` CAS fences and the distributed lease protocol.
 - **Fail-Safe**: If a client's audio ends before the server advances, the client transitions its local audio to paused/standby at the end of the timeline and waits for the server's authoritative `karaoke:playback_updated` or `karaoke:queue_updated` event.
+
+---
+
+## 10. Known Unresolved Limitation — Track Advancement Transaction Boundary & Startup Reconciliation (Deferred to S3.6)
+
+> [!WARNING]
+> **Status (`e5184d0` — S3 Final Audit)**: **UNRESOLVED / DEFERRED TO S3.6**. Do not treat `KaraokeService.advanceToNextTrack()` as post-commit broadcast safe until Sprint S3.6 is implemented.
+
+During S3.5.4 verification and the S3 Final Audit source review of `apps/api/src/modules/karaoke/karaoke.service.ts`, the following transaction boundary gaps were confirmed and remain deferred to **Sprint S3.6**:
+
+1. **Uncommitted Session Omission in Snapshot Reads**: Inside `KaraokeService.advanceToNextTrack()`, `runInTransaction(async (session) => ...)` mutates `RoomQueueItemModel`, `RoomPlaybackStateModel`, and `RoomModel` with `{ session }`, but subsequently invokes `this.getPlaybackSnapshot(roomId)` and `this.getQueueSnapshot(roomId)` without forwarding `session`. Under MongoDB replica set snapshot isolation, those reads observe pre-commit collection state.
+2. **Pre-Commit Broadcasts Inside Retriable Transaction Callback**: `broadcastKaraokePlaybackUpdated`, `broadcastKaraokeQueueUpdated`, and `broadcastKaraokeTrackChanged` are invoked inside the `runInTransaction` callback prior to `session.commitTransaction()`, exposing stale payloads and risking duplicate emissions if MongoDB retries a `TransientTransactionError`.
+3. **Startup Overdue-Room Reconciliation (`reconcileAllActiveRooms`)**: Overdue active rooms processed at API startup require bounded convergence verification when no eligible next track can be claimed.

@@ -38,6 +38,7 @@ This system works alongside the existing **Socket.IO** realtime foundation and *
 | **Room State Sync** | Monotonic `stateVersion` events | Unaware of room state | State snapshot & outbox storage |
 | **Audio Transport** | Out of scope | WebRTC RTP streams (Opus 48kHz) | Out of scope |
 | **Speaking Detection**| Out of scope | Active speaker VAD (Voice Activity Detection) | Out of scope |
+| **Official Singer Ownership (S3)** | Control-plane `mic:*` commands & authoritative `mic:state` snapshots | Strictly decoupled (never grants/revokes `MicOwnership`; `canPublish` & `isSpeaking` are independent) | Authoritative `MicOwnership` (`ownershipVersion`, `currentSingerSessionId`) |
 
 ---
 
@@ -224,3 +225,11 @@ LiveKit delivers lifecycle webhooks to `POST /api/v1/webhooks/livekit`.
 2. **Opt-in Voice**: Joining a room never prompts for microphone access automatically.
 3. **Independent Leave**: Users can leave voice at any time without forfeiting room membership.
 4. **No Secrets to Client**: LiveKit API Key and Secret remain strictly on the backend.
+5. **Decoupling from S3 Virtual Microphone Ownership**: LiveKit microphone publishing permission (`canPublish: true` for `TrackSource.MICROPHONE`), WebRTC connection state, and `participant.isSpeaking` VAD indicators are completely independent of `MicOwnership` (`currentSingerId`). Official singer ownership neither requires an active LiveKit participant nor alters LiveKit JWT grants.
+
+---
+
+## 9. Single-Node & In-Memory Scope Limitations
+
+- `voicePresenceStore` and `voiceSessionRegistry` (`apps/api/src/modules/voice/`) are process-local, in-memory registries on a single API node (alongside `RoomPresenceManager` and `mic.events.ts` `lastBroadcastVersionByRoom`).
+- While webhook deduplication (`VoiceWebhookEventModel`), participant event ordering (`VoiceParticipantSequenceModel`), and failed provider evictions (`VoiceEvictionTaskModel`) are persisted in MongoDB, real-time ephemeral voice presence and session-family socket registries do **not** yet use Redis or distributed coordination across multiple API instances.

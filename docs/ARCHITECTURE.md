@@ -140,3 +140,23 @@ If the database connection is dropped, `data.status` transitions to `degraded` w
 - **CORS:** Explicit origin whitelisting allowing only authorized client origins (`FRONTEND_URL`).
 - **Rate Limiting:** `express-rate-limit` protecting against brute-force and request flooding (default: 300 req / 15 min per IP).
 - **Graceful Shutdown:** Interception of `SIGTERM` and `SIGINT` to cleanly close HTTP listeners and MongoDB connection pools within a 10s grace period.
+
+---
+
+## 6. Realtime, Voice, Karaoke & Virtual Microphone Subsystem Boundaries (S2–S3)
+
+Beyond the foundational REST layer, KTV Online separates room-level real-time capabilities into strictly decoupled domains:
+
+| Domain | Authoritative Store & Version | Realtime / Media Channel | Reference Specification |
+| :--- | :--- | :--- | :--- |
+| **Room State & Presence** | MongoDB `Room` (`stateVersion`) & `RoomMembership`; in-memory `RoomPresenceManager` | Socket.IO `room:state:snapshot`, `room:state:event`, `room:presence:*` | `docs/ROOM_STATE_ARCHITECTURE.md` |
+| **LiveKit Voice** | Ephemeral LiveKit SFU (`ktv_room_<roomId>`); in-memory `voicePresenceStore` & `voiceSessionRegistry`; durable `VoiceEvictionTask` | LiveKit WebRTC Opus audio + `/api/v1/webhooks/livekit` | `docs/VOICE_ARCHITECTURE.md` |
+| **Karaoke Engine** | MongoDB `RoomPlaybackState` (`playbackVersion`, `queueVersion`) & `RoomQueueItem` | Socket.IO `karaoke:*` + client `HTMLAudioElement` | `docs/KARAOKE_PLAYBACK_CONSISTENCY.md` |
+| **Virtual Microphone Ownership & 2.5D Stage (S3)** | MongoDB `MicOwnership` (`ownershipVersion`, `currentSingerSessionId`) + frontend `toStagePresentation` (`mic-stage.adapter.ts`) | REST `/api/v1/rooms/:roomId/mic/*` + Socket.IO `mic:*` (`mic:state`) | `docs/STAGE_AND_SINGER_EXPERIENCE.md` |
+
+### Verified Architectural Limitations & Deferred Technical Debt (`e5184d0`)
+
+1. **Single-Node In-Memory Coordination**: `RoomPresenceManager`, `voicePresenceStore`, `voiceSessionRegistry`, `micRequestLimiter`, `MicOwnershipService` disconnect-grace timers, and `lastBroadcastVersionByRoom` (`mic.events.ts`) operate in single-node process memory without Redis or distributed coordination.
+2. **Pending S3.5.3 Scene Wiring & Stage Depth Anchor**: On `main` (`e5184d0`), `VirtualRoomExperience` receives `stagePresentation` from `RoomDetailPage` (`_stagePresentation`) without forwarding it to `RoomScene`, and `stage_platform_1` omits `depthAnchor: { col: 4, row: 1, elevation: 0 }` (resolving to `{ col: 7, row: 3, elevation: 0 }`, `zIndex: 24` above stage props/avatars).
+3. **Unimplemented S4 Persistent Spatial System**: `@ktv/contracts` spatial schemas (`packages/contracts/src/spatial.ts`) are contract-only; persistent multiplayer seating and movement are deferred to S4.
+4. **Deferred Karaoke Transaction Consistency Fix (S3.6)**: Non-session snapshot reads (`getPlaybackSnapshot`, `getQueueSnapshot`) and pre-commit Socket.IO broadcasts inside `KaraokeService.advanceToNextTrack()`, along with `reconcileAllActiveRooms()` startup overdue-room convergence, remain **unresolved and deferred to S3.6**.
