@@ -162,13 +162,10 @@ In [KaraokeReconciliationService](file:///Users/mac/Documents/workspace/workspac
 
 ---
 
-## 10. Known Unresolved Limitation — Track Advancement Transaction Boundary & Startup Reconciliation (Deferred to S3.6)
+## 10. Track Advancement Transaction Boundary & Startup Reconciliation Hardening (S3.6)
 
-> [!WARNING]
-> **Status (`e5184d0` — S3 Final Audit)**: **UNRESOLVED / DEFERRED TO S3.6**. Do not treat `KaraokeService.advanceToNextTrack()` as post-commit broadcast safe until Sprint S3.6 is implemented.
+Sprint S3.6 establishes strict session propagation, post-commit publication isolation, transaction retry safety, and bounded startup reconciliation in `apps/api/src/modules/karaoke/`:
 
-During S3.5.4 verification and the S3 Final Audit source review of `apps/api/src/modules/karaoke/karaoke.service.ts`, the following transaction boundary gaps were confirmed and remain deferred to **Sprint S3.6**:
-
-1. **Uncommitted Session Omission in Snapshot Reads**: Inside `KaraokeService.advanceToNextTrack()`, `runInTransaction(async (session) => ...)` mutates `RoomQueueItemModel`, `RoomPlaybackStateModel`, and `RoomModel` with `{ session }`, but subsequently invokes `this.getPlaybackSnapshot(roomId)` and `this.getQueueSnapshot(roomId)` without forwarding `session`. Under MongoDB replica set snapshot isolation, those reads observe pre-commit collection state.
-2. **Pre-Commit Broadcasts Inside Retriable Transaction Callback**: `broadcastKaraokePlaybackUpdated`, `broadcastKaraokeQueueUpdated`, and `broadcastKaraokeTrackChanged` are invoked inside the `runInTransaction` callback prior to `session.commitTransaction()`, exposing stale payloads and risking duplicate emissions if MongoDB retries a `TransientTransactionError`.
-3. **Startup Overdue-Room Reconciliation (`reconcileAllActiveRooms`)**: Overdue active rooms processed at API startup require bounded convergence verification when no eligible next track can be claimed.
+1. **Session-Consistent Snapshot Reads**: `getOrCreatePlaybackState`, `getQueueSnapshot`, and `getPlaybackSnapshot` accept optional `{ session }` (`ClientSession | null`), executing queries sequentially within the transaction session and suppressing recursive read-path overdue auto-advancement when bound to a session. Both `advanceToNextTrack()` and `reorderQueue()` construct snapshots within the active session so returned DTOs always reflect the newly mutated track and queue state.
+2. **Post-Commit Side-Effect & Broadcast Boundary**: Non-transactional side effects (`scheduler.schedule` / `cancel`, `karaokeHistoryService` performance logging, `handleRoomClosed` cleanup, and Socket.IO `karaoke:playback_updated` / `karaoke:queue_updated` emissions) execute strictly **after** `runInTransaction()` commits. `TransientTransactionError` retries inside `session.withTransaction()` cannot emit duplicate events or duplicate history records, and post-commit broadcast failures are isolated so committed mutations never falsely return HTTP 500 or `karaoke:error`.
+3. **Bounded, Idempotent Startup Reconciliation (`reconcileAllActiveRooms`)**: Purges orphaned `RoomPlaybackState` / `RoomQueueItem` records for deleted `Room` documents, marks queue items referencing deleted catalog `Song` documents as `failed` without leaving orphaned `playing` items, refreshes per-room state across reconciliation steps to avoid redundant `queueVersion` bumps, bounds worker claims per cycle via `excludeRoomIds`, and isolates per-room errors.

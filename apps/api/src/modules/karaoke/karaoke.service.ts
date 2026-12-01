@@ -55,28 +55,53 @@ export class KaraokeService {
   /**
    * Helper to ensure an authoritative playback state document exists for a room.
    */
-  public async getOrCreatePlaybackState(roomId: string): Promise<IRoomPlaybackStateDocument> {
+  public async getOrCreatePlaybackState(
+    roomId: string,
+    session?: ClientSession | null
+  ): Promise<IRoomPlaybackStateDocument> {
     const roomObjectId = new Types.ObjectId(roomId);
-    let state = await RoomPlaybackStateModel.findOne({ roomId: roomObjectId }).exec();
+    let state = await RoomPlaybackStateModel.findOne({ roomId: roomObjectId })
+      .session(session || null)
+      .exec();
     if (!state) {
-      try {
-        state = await RoomPlaybackStateModel.create({
-          roomId: roomObjectId,
-          currentQueueItemId: null,
-          status: 'idle',
-          positionMs: 0,
-          anchorStartedAt: null,
-          pausedAt: null,
-          playbackExpiresAt: null,
-          playbackVersion: 1,
-          queueVersion: 1,
-        });
-      } catch (err: unknown) {
-        const mongoErr = err as { code?: number };
-        if (mongoErr?.code === 11000) {
-          state = await RoomPlaybackStateModel.findOne({ roomId: roomObjectId }).exec();
-        } else {
-          throw err;
+      if (session) {
+        const created = await RoomPlaybackStateModel.create(
+          [
+            {
+              roomId: roomObjectId,
+              currentQueueItemId: null,
+              status: 'idle',
+              positionMs: 0,
+              anchorStartedAt: null,
+              pausedAt: null,
+              playbackExpiresAt: null,
+              playbackVersion: 1,
+              queueVersion: 1,
+            },
+          ],
+          { session }
+        );
+        state = created[0]!;
+      } else {
+        try {
+          state = await RoomPlaybackStateModel.create({
+            roomId: roomObjectId,
+            currentQueueItemId: null,
+            status: 'idle',
+            positionMs: 0,
+            anchorStartedAt: null,
+            pausedAt: null,
+            playbackExpiresAt: null,
+            playbackVersion: 1,
+            queueVersion: 1,
+          });
+        } catch (err: unknown) {
+          const mongoErr = err as { code?: number };
+          if (mongoErr?.code === 11000) {
+            state = await RoomPlaybackStateModel.findOne({ roomId: roomObjectId }).exec();
+          } else {
+            throw err;
+          }
         }
       }
     }
@@ -176,24 +201,47 @@ export class KaraokeService {
   /**
    * Retrieves the current room queue snapshot.
    */
-  public async getQueueSnapshot(roomId: string): Promise<RoomQueueSnapshotDto> {
+  public async getQueueSnapshot(
+    roomId: string,
+    options?: { session?: ClientSession | null }
+  ): Promise<RoomQueueSnapshotDto> {
     if (!Types.ObjectId.isValid(roomId)) {
       throw new Error('INVALID_ROOM_ID');
     }
 
     const roomObjectId = new Types.ObjectId(roomId);
-    const [activeItems, playbackState] = await Promise.all([
-      RoomQueueItemModel.find({
+    const session = options?.session ?? null;
+
+    let activeItems: IRoomQueueItemDocument[];
+    let playbackState: IRoomPlaybackStateDocument;
+
+    if (session) {
+      // Execute sequentially when bound to a transaction session to uphold MongoDB session safety
+      activeItems = await RoomQueueItemModel.find({
         roomId: roomObjectId,
         status: { $in: ['playing', 'queued'] },
       })
+        .session(session)
         .sort({ position: 1, addedAt: 1 })
         .populate('songId')
         .populate('requestedBy', 'username displayName avatar')
         .populate('singer', 'username displayName avatar')
-        .exec(),
-      this.getOrCreatePlaybackState(roomId),
-    ]);
+        .exec();
+      playbackState = await this.getOrCreatePlaybackState(roomId, session);
+    } else {
+      [activeItems, playbackState] = await Promise.all([
+        RoomQueueItemModel.find({
+          roomId: roomObjectId,
+          status: { $in: ['playing', 'queued'] },
+        })
+          .sort({ position: 1, addedAt: 1 })
+          .populate('songId')
+          .populate('requestedBy', 'username displayName avatar')
+          .populate('singer', 'username displayName avatar')
+          .exec(),
+        this.getOrCreatePlaybackState(roomId),
+      ]);
+    }
 
     const itemsDto = activeItems.map((i) => this.mapQueueItem(i));
 
@@ -210,17 +258,22 @@ export class KaraokeService {
    * Retrieves the current authoritative playback state for a room, deriving the effective
    * playback position from the server time anchor without relying on periodic database writes.
    */
-  public async getPlaybackSnapshot(roomId: string): Promise<PlaybackStateDto> {
+  public async getPlaybackSnapshot(
+    roomId: string,
+    options?: { session?: ClientSession | null }
+  ): Promise<PlaybackStateDto> {
     if (!Types.ObjectId.isValid(roomId)) {
       throw new Error('INVALID_ROOM_ID');
     }
 
-    const playbackState = await this.getOrCreatePlaybackState(roomId);
+    const session = options?.session ?? null;
+    const playbackState = await this.getOrCreatePlaybackState(roomId, session);
     let currentItemDto: RoomQueueItemDto | null = null;
     let derivedPositionMs = playbackState.positionMs;
 
     if (playbackState.currentQueueItemId) {
       const queueItem = await RoomQueueItemModel.findById(playbackState.currentQueueItemId)
+        .session(session)
         .populate('songId')
         .populate('requestedBy', 'username displayName avatar')
         .populate('singer', 'username displayName avatar')
@@ -236,8 +289,8 @@ export class KaraokeService {
           const elapsed = now - playbackState.anchorStartedAt.getTime();
           derivedPositionMs = Math.min(songDurationMs, playbackState.positionMs + Math.max(0, elapsed));
 
-          // If track has passed duration and is overdue for completion, auto-advance
-          if (derivedPositionMs >= songDurationMs) {
+          // Only auto-advance overdue tracks on standalone read-path requests outside an active transaction
+          if (!session && derivedPositionMs >= songDurationMs) {
             logger.info(
               { roomId, songId: currentItemDto.songId, derivedPositionMs, songDurationMs },
               'Track naturally completed during snapshot fetch; advancing queue'
@@ -261,7 +314,7 @@ export class KaraokeService {
         playbackState.pausedAt = null;
         playbackState.playbackExpiresAt = null;
         playbackState.playbackVersion += 1;
-        await playbackState.save();
+        await playbackState.save({ session: session || undefined });
       }
     }
 
@@ -282,10 +335,8 @@ export class KaraokeService {
    * Retrieves unified karaoke snapshot (both queue and playback).
    */
   public async getKaraokeSnapshot(roomId: string): Promise<KaraokeSnapshotDto> {
-    const [queue, playback] = await Promise.all([
-      this.getQueueSnapshot(roomId),
-      this.getPlaybackSnapshot(roomId),
-    ]);
+    const playback = await this.getPlaybackSnapshot(roomId);
+    const queue = await this.getQueueSnapshot(roomId);
 
     return {
       roomId,
@@ -746,7 +797,7 @@ export class KaraokeService {
         'Atomically reordered karaoke queue positions'
       );
 
-      return this.getQueueSnapshot(roomId);
+      return this.getQueueSnapshot(roomId, { session });
     });
   }
 
@@ -931,7 +982,6 @@ export class KaraokeService {
       }
 
       case 'skip': {
-        this.scheduler?.cancel(roomId);
         const adv = await this.advanceToNextTrack(roomId, {
           expectedPlaybackVersion: playbackState.playbackVersion,
           expectedCurrentQueueItemId: playbackState.currentQueueItemId?.toString() || null,
@@ -942,18 +992,17 @@ export class KaraokeService {
       }
 
       case 'stop': {
-        this.scheduler?.cancel(roomId);
-        await runInTransaction(async (session: ClientSession | null) => {
+        const stoppedQueueItemId = await runInTransaction(async (session: ClientSession | null) => {
+          let stoppedId: Types.ObjectId | null = null;
           if (playbackState.currentQueueItemId) {
-            await RoomQueueItemModel.updateOne(
+            const updateRes = await RoomQueueItemModel.updateOne(
               { _id: playbackState.currentQueueItemId, roomId: roomObjectId, status: 'playing' },
               { $set: { status: 'skipped', position: 0, completedAt: now } },
               { session: session || undefined }
             ).exec();
-
-            karaokeHistoryService
-              .recordPerformanceFinished(playbackState.currentQueueItemId, 'skipped')
-              .catch((err) => logger.error({ err }, 'Error recording stopped performance in history'));
+            if (updateRes.modifiedCount > 0) {
+              stoppedId = playbackState.currentQueueItemId;
+            }
           }
 
           const nextQueueVer = (playbackState.queueVersion || 1) + 1;
@@ -984,7 +1033,16 @@ export class KaraokeService {
             room.currentSingerName = null;
             await room.save({ session: session || undefined });
           }
+
+          return stoppedId;
         });
+
+        this.scheduler?.cancel(roomId);
+        if (stoppedQueueItemId) {
+          karaokeHistoryService
+            .recordPerformanceFinished(stoppedQueueItemId, 'skipped')
+            .catch((err) => logger.error({ err }, 'Error recording stopped performance in history'));
+        }
         break;
       }
 
@@ -992,10 +1050,8 @@ export class KaraokeService {
         throw new Error('UNKNOWN_PLAYBACK_COMMAND');
     }
 
-    const [playback, queue] = await Promise.all([
-      this.getPlaybackSnapshot(roomId),
-      this.getQueueSnapshot(roomId),
-    ]);
+    const playback = await this.getPlaybackSnapshot(roomId);
+    const queue = await this.getQueueSnapshot(roomId);
 
     logger.info(
       { roomId, userId, command: dto.command, newStatus: playback.status, playbackVersion: playback.playbackVersion, transitionId },
@@ -1016,22 +1072,64 @@ export class KaraokeService {
   ): Promise<{ playback: PlaybackStateDto; queue: RoomQueueSnapshotDto } | null> {
     const transitionId = crypto.randomUUID();
     const roomObjectId = new Types.ObjectId(roomId);
+    const MAX_SELECTION_ATTEMPTS = 64;
 
-    return runInTransaction(async (session: ClientSession | null) => {
-      // 1. Load room and playback state within session
-      const [playbackState, room] = await Promise.all([
-        RoomPlaybackStateModel.findOne({ roomId: roomObjectId }).session(session || null).exec(),
-        RoomModel.findById(roomObjectId).session(session || null).exec(),
-      ]);
+    type AdvanceTxResult =
+      | { kind: 'noop' }
+      | { kind: 'room_closed' }
+      | {
+          kind: 'advanced';
+          playback: PlaybackStateDto;
+          queue: RoomQueueSnapshotDto;
+          finishedPerformance: {
+            queueItemId: Types.ObjectId;
+            outcome: 'skipped' | 'completed';
+          } | null;
+          startedPerformance: {
+            queueItemId: Types.ObjectId;
+            roomId: Types.ObjectId;
+            songId: Types.ObjectId;
+            songTitle: string;
+            artist: string;
+            thumbnailUrl?: string | null;
+            genre: string;
+            language: string;
+            durationMs: number;
+            singerId: Types.ObjectId;
+            singerUsername: string;
+            singerDisplayName: string | null;
+            singerAvatar: string | null;
+            requestedById: Types.ObjectId;
+            roomName: string;
+            startedAt: Date;
+          } | null;
+          schedulerAction:
+            | {
+                type: 'schedule';
+                playbackVersion: number;
+                currentQueueItemId: string;
+                delayMs: number;
+              }
+            | { type: 'cancel' };
+        };
+
+    const txOutcome = await runInTransaction(async (session: ClientSession | null): Promise<AdvanceTxResult> => {
+      // 1. Load playback state and room sequentially within session
+      const playbackState = await RoomPlaybackStateModel.findOne({ roomId: roomObjectId })
+        .session(session || null)
+        .exec();
 
       if (!playbackState) {
-        return null;
+        return { kind: 'noop' };
       }
+
+      const room = await RoomModel.findById(roomObjectId)
+        .session(session || null)
+        .exec();
 
       if (!room || room.status === 'closed') {
         logger.info({ roomId, transitionId }, 'Aborting track advance: room is closed');
-        await this.handleRoomClosed(roomId);
-        return null;
+        return { kind: 'room_closed' };
       }
 
       // Version fencing: if caller specified expected version and state changed, abort safely
@@ -1043,7 +1141,7 @@ export class KaraokeService {
           { roomId, expected: options.expectedPlaybackVersion, current: playbackState.playbackVersion, transitionId },
           'Aborting track advance: expected playbackVersion mismatch'
         );
-        return null;
+        return { kind: 'noop' };
       }
 
       // Expected current queue item fencing
@@ -1054,7 +1152,7 @@ export class KaraokeService {
             { roomId, expectedItem: options.expectedCurrentQueueItemId, currentItem: currentItemIdStr, transitionId },
             'Aborting track advance: expected currentQueueItemId mismatch'
           );
-          return null;
+          return { kind: 'noop' };
         }
       }
 
@@ -1071,48 +1169,75 @@ export class KaraokeService {
             { roomId, leaseToken: options.leaseToken, currentLeaseToken: playbackState.leaseToken, transitionId },
             'Aborting track advance: worker lease has expired or was claimed by another worker'
           );
-          return null;
+          return { kind: 'noop' };
         }
       }
 
       const nextQueueVersion = (playbackState.queueVersion || 1) + 1;
-      const isSkip = options?.reason === 'host_skip' || options?.reason === 'singer_skip';
+      const isSkip =
+        options?.reason === 'host_skip' ||
+        options?.reason === 'moderator_skip' ||
+        options?.reason === 'singer_skip';
 
       // 2. Mark existing playing item completed or skipped
+      let finishedPerformance: {
+        queueItemId: Types.ObjectId;
+        outcome: 'skipped' | 'completed';
+      } | null = null;
+
       if (playbackState.currentQueueItemId) {
-        await RoomQueueItemModel.updateOne(
+        const finishOutcome: 'skipped' | 'completed' = isSkip ? 'skipped' : 'completed';
+        const finishRes = await RoomQueueItemModel.updateOne(
           { _id: playbackState.currentQueueItemId, roomId: roomObjectId, status: 'playing' },
-          { $set: { status: isSkip ? 'skipped' : 'completed', position: 0, completedAt: now } },
+          { $set: { status: finishOutcome, position: 0, completedAt: now } },
           { session: session || undefined }
         ).exec();
 
-        karaokeHistoryService
-          .recordPerformanceFinished(playbackState.currentQueueItemId, isSkip ? 'skipped' : 'completed')
-          .catch((err) => logger.error({ err }, 'Error recording performance outcome in advanceToNextTrack'));
+        if (finishRes.modifiedCount > 0) {
+          finishedPerformance = {
+            queueItemId: playbackState.currentQueueItemId,
+            outcome: finishOutcome,
+          };
+        }
       }
 
       // 3. Selection loop: find earliest valid queued item whose requester is still an active member
       let claimedItem: IRoomQueueItemDocument | null = null;
       let selectedSong: any = null;
+      const seenCandidateIds = new Set<string>();
+      let selectionAttempts = 0;
 
-      while (!claimedItem) {
+      while (!claimedItem && selectionAttempts < MAX_SELECTION_ATTEMPTS) {
+        selectionAttempts++;
+
         const candidate = await RoomQueueItemModel.findOne({
           roomId: roomObjectId,
           status: 'queued',
         })
+          .session(session || null)
           .sort({ position: 1, addedAt: 1 })
           .populate('songId')
           .populate('requestedBy', 'username displayName avatar')
           .populate('singer', 'username displayName avatar')
-          .session(session || null)
           .exec();
 
         if (!candidate) {
           break;
         }
 
+        const candidateIdStr = candidate._id.toString();
+        if (seenCandidateIds.has(candidateIdStr)) {
+          logger.error(
+            { roomId, candidateId: candidateIdStr, transitionId },
+            'Progress guard triggered: candidate remained queued across selection iterations; breaking loop'
+          );
+          break;
+        }
+        seenCandidateIds.add(candidateIdStr);
+
         // Verify active membership of candidate performer (singer or requester)
-        const performerUserId = candidate.singer || candidate.requestedBy;
+        const performerRef = (candidate.singer || candidate.requestedBy) as any;
+        const performerUserId = performerRef?._id || performerRef;
         const activeMember = await RoomMembershipModel.findOne({
           roomId: roomObjectId,
           userId: performerUserId,
@@ -1124,7 +1249,7 @@ export class KaraokeService {
 
         if (!activeMember) {
           logger.info(
-            { roomId, candidateId: candidate._id.toString(), requesterId: candidate.requestedBy.toString(), transitionId },
+            { roomId, candidateId: candidateIdStr, requesterId: String(performerUserId), transitionId },
             'Skipping queued song: requester is no longer an active member'
           );
           candidate.status = 'removed';
@@ -1134,18 +1259,34 @@ export class KaraokeService {
           continue;
         }
 
-        // Verify audio availability for candidate track
-        const candidateSong = candidate.songId as any;
-        if (candidateSong && candidateSong.audioAvailability && candidateSong.audioAvailability !== 'audio_available') {
+        // Verify catalog presence and audio availability for candidate track
+        const candidateSong =
+          candidate.songId && typeof candidate.songId === 'object' && 'title' in candidate.songId
+            ? (candidate.songId as any)
+            : null;
+
+        if (!candidateSong) {
+          logger.warn(
+            { roomId, candidateId: candidateIdStr, transitionId },
+            'Marking queued song as failed: song catalog entry is missing or deleted'
+          );
+          candidate.status = 'failed';
+          candidate.position = 0;
+          candidate.completedAt = now;
+          await candidate.save({ session: session || undefined });
+          continue;
+        }
+
+        if (candidateSong.audioAvailability && candidateSong.audioAvailability !== 'audio_available') {
           if (options?.reason === 'play_idle') {
             logger.warn(
-              { roomId, candidateId: candidate._id.toString(), title: candidateSong.title },
+              { roomId, candidateId: candidateIdStr, title: candidateSong.title },
               'Host attempted to play track with unavailable audio'
             );
             throw new Error('SONG_AUDIO_UNAVAILABLE');
           }
           logger.warn(
-            { roomId, candidateId: candidate._id.toString(), title: candidateSong.title, transitionId },
+            { roomId, candidateId: candidateIdStr, title: candidateSong.title, transitionId },
             'Marking queued song as failed: audio source is unavailable'
           );
           candidate.status = 'failed';
@@ -1174,13 +1315,33 @@ export class KaraokeService {
           .exec();
 
         if (claimed) {
+          const claimedSong =
+            claimed.songId && typeof claimed.songId === 'object' && 'title' in claimed.songId
+              ? (claimed.songId as any)
+              : null;
+
+          if (!claimedSong) {
+            logger.warn(
+              { roomId, candidateId: candidateIdStr, transitionId },
+              'Claimed song record disappeared concurrently; marking item failed'
+            );
+            await RoomQueueItemModel.updateOne(
+              { _id: claimed._id, roomId: roomObjectId },
+              { $set: { status: 'failed', position: 0, completedAt: now } },
+              { session: session || undefined }
+            ).exec();
+            continue;
+          }
+
           claimedItem = claimed;
-          selectedSong = candidate.songId;
+          selectedSong = claimedSong;
           break;
         }
       }
 
       let updatedPlaybackState: IRoomPlaybackStateDocument | null = null;
+      let startedPerformance: Extract<AdvanceTxResult, { kind: 'advanced' }>['startedPerformance'] = null;
+      let schedulerAction: Extract<AdvanceTxResult, { kind: 'advanced' }>['schedulerAction'];
 
       if (claimedItem && selectedSong) {
         const songDurationMs = selectedSong.durationMs || 180000;
@@ -1212,7 +1373,7 @@ export class KaraokeService {
             { $set: { status: 'queued' } },
             { session: session || undefined }
           ).exec();
-          return null;
+          return { kind: 'noop' };
         }
 
         // Rebalance remaining queued items
@@ -1224,37 +1385,33 @@ export class KaraokeService {
         room.currentSingerName = singerDoc?.displayName || singerDoc?.username || 'Singer';
         await room.save({ session: session || undefined });
 
-        // Schedule precision completion timer
-        this.scheduler?.schedule(
-          roomId,
-          updatedPlaybackState.playbackVersion,
-          claimedItem._id.toString(),
-          songDurationMs
-        );
+        schedulerAction = {
+          type: 'schedule',
+          playbackVersion: updatedPlaybackState.playbackVersion,
+          currentQueueItemId: claimedItem._id.toString(),
+          delayMs: songDurationMs,
+        };
 
-        // Record authoritative performance start in history
         const performerDoc = (claimedItem.singer || claimedItem.requestedBy) as any;
         const performerId = performerDoc?._id || claimedItem.singer || claimedItem.requestedBy;
-        karaokeHistoryService
-          .recordPerformanceStarted({
-            queueItemId: claimedItem._id,
-            roomId: roomObjectId,
-            songId: selectedSong._id,
-            songTitle: selectedSong.title,
-            artist: selectedSong.artist,
-            thumbnailUrl: selectedSong.thumbnailUrl,
-            genre: selectedSong.genre,
-            language: selectedSong.language,
-            durationMs: songDurationMs,
-            singerId: performerId,
-            singerUsername: performerDoc?.username || 'singer',
-            singerDisplayName: performerDoc?.displayName || null,
-            singerAvatar: performerDoc?.avatar || null,
-            requestedById: (claimedItem.requestedBy as any)?._id || claimedItem.requestedBy,
-            roomName: room.name,
-            startedAt: now,
-          })
-          .catch((err) => logger.error({ err }, 'Error recording performance start in advanceToNextTrack'));
+        startedPerformance = {
+          queueItemId: claimedItem._id as Types.ObjectId,
+          roomId: roomObjectId,
+          songId: selectedSong._id,
+          songTitle: selectedSong.title,
+          artist: selectedSong.artist,
+          thumbnailUrl: selectedSong.thumbnailUrl,
+          genre: selectedSong.genre,
+          language: selectedSong.language,
+          durationMs: songDurationMs,
+          singerId: performerId,
+          singerUsername: performerDoc?.username || 'singer',
+          singerDisplayName: performerDoc?.displayName || null,
+          singerAvatar: performerDoc?.avatar || null,
+          requestedById: (claimedItem.requestedBy as any)?._id || claimedItem.requestedBy,
+          roomName: room.name,
+          startedAt: now,
+        };
 
         logger.info(
           {
@@ -1270,8 +1427,6 @@ export class KaraokeService {
         );
       } else {
         // No more items: return to idle
-        this.scheduler?.cancel(roomId);
-
         updatedPlaybackState = await RoomPlaybackStateModel.commitConditionalPlaybackTransition(
           roomId,
           playbackState.playbackVersion,
@@ -1293,12 +1448,16 @@ export class KaraokeService {
         );
 
         if (!updatedPlaybackState) {
-          return null;
+          return { kind: 'noop' };
         }
+
+        await this.rebalanceQueuePositions(roomId, session);
 
         room.currentSongTitle = null;
         room.currentSingerName = null;
         await room.save({ session: session || undefined });
+
+        schedulerAction = { type: 'cancel' };
 
         logger.info(
           { roomId, playbackVersion: updatedPlaybackState.playbackVersion, queueVersion: nextQueueVersion, transitionId },
@@ -1306,13 +1465,60 @@ export class KaraokeService {
         );
       }
 
-      const [playback, queue] = await Promise.all([
-        this.getPlaybackSnapshot(roomId),
-        this.getQueueSnapshot(roomId),
-      ]);
+      // Read authoritative snapshots sequentially within the active transaction session
+      const playback = await this.getPlaybackSnapshot(roomId, { session });
+      const queue = await this.getQueueSnapshot(roomId, { session });
 
-      return { playback, queue };
+      return {
+        kind: 'advanced',
+        playback,
+        queue,
+        finishedPerformance,
+        startedPerformance,
+        schedulerAction,
+      };
     });
+
+    // Execute non-transactional side effects strictly AFTER transaction commit
+    if (txOutcome.kind === 'room_closed') {
+      await this.handleRoomClosed(roomId);
+      return null;
+    }
+
+    if (txOutcome.kind === 'noop') {
+      return null;
+    }
+
+    if (txOutcome.schedulerAction.type === 'schedule') {
+      this.scheduler?.schedule(
+        roomId,
+        txOutcome.schedulerAction.playbackVersion,
+        txOutcome.schedulerAction.currentQueueItemId,
+        txOutcome.schedulerAction.delayMs
+      );
+    } else {
+      this.scheduler?.cancel(roomId);
+    }
+
+    if (txOutcome.finishedPerformance) {
+      karaokeHistoryService
+        .recordPerformanceFinished(
+          txOutcome.finishedPerformance.queueItemId,
+          txOutcome.finishedPerformance.outcome
+        )
+        .catch((err) => logger.error({ err }, 'Error recording performance outcome in advanceToNextTrack'));
+    }
+
+    if (txOutcome.startedPerformance) {
+      karaokeHistoryService
+        .recordPerformanceStarted(txOutcome.startedPerformance)
+        .catch((err) => logger.error({ err }, 'Error recording performance start in advanceToNextTrack'));
+    }
+
+    return {
+      playback: txOutcome.playback,
+      queue: txOutcome.queue,
+    };
   }
 
   /**

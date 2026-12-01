@@ -73,6 +73,14 @@ export function broadcastKaraokePlaybackUpdated(
   }
 }
 
+function publishCommittedSocketBroadcast(roomId: string, fn: () => void): void {
+  try {
+    fn();
+  } catch (err) {
+    logger.error({ err, roomId }, 'Post-commit karaoke Socket.IO broadcast failed');
+  }
+}
+
 /**
  * Registers realtime karaoke command handlers for an authenticated socket connection.
  */
@@ -114,9 +122,13 @@ export function registerKaraokeEvents(
 
         const result = await karaokeService.addToQueue(payload.roomId, user.id, parsed.data);
 
-        // Broadcast to channel
-        broadcastKaraokeQueueUpdated(io, payload.roomId, result.queue, 'added', result.addedItem.id);
-        broadcastKaraokePlaybackUpdated(io, payload.roomId, result.playback);
+        // Broadcast to channel strictly after commit; isolate publication errors from ack
+        publishCommittedSocketBroadcast(payload.roomId, () => {
+          broadcastKaraokeQueueUpdated(io, payload.roomId!, result.queue, 'added', result.addedItem.id);
+        });
+        publishCommittedSocketBroadcast(payload.roomId, () => {
+          broadcastKaraokePlaybackUpdated(io, payload.roomId!, result.playback);
+        });
 
         ack?.({
           success: true,
@@ -159,9 +171,13 @@ export function registerKaraokeEvents(
 
         const result = await karaokeService.removeFromQueue(payload.roomId, user.id, payload.itemId);
 
-        // Broadcast to channel
-        broadcastKaraokeQueueUpdated(io, payload.roomId, result.queue, 'removed', payload.itemId);
-        broadcastKaraokePlaybackUpdated(io, payload.roomId, result.playback);
+        // Broadcast to channel strictly after commit; isolate publication errors from ack
+        publishCommittedSocketBroadcast(payload.roomId, () => {
+          broadcastKaraokeQueueUpdated(io, payload.roomId!, result.queue, 'removed', payload.itemId);
+        });
+        publishCommittedSocketBroadcast(payload.roomId, () => {
+          broadcastKaraokePlaybackUpdated(io, payload.roomId!, result.playback);
+        });
 
         ack?.({
           success: true,
@@ -222,8 +238,10 @@ export function registerKaraokeEvents(
 
         const updatedQueue = await karaokeService.reorderQueue(payload.roomId, user.id, parsed.data);
 
-        // Broadcast to channel
-        broadcastKaraokeQueueUpdated(io, payload.roomId, updatedQueue, 'reordered');
+        // Broadcast to channel strictly after commit; isolate publication errors from ack
+        publishCommittedSocketBroadcast(payload.roomId, () => {
+          broadcastKaraokeQueueUpdated(io, payload.roomId!, updatedQueue, 'reordered');
+        });
 
         ack?.({
           success: true,
@@ -294,15 +312,19 @@ export function registerKaraokeEvents(
           parsed.data
         );
 
-        // Broadcast to channel
-        broadcastKaraokePlaybackUpdated(
-          io,
-          payload.roomId,
-          result.playback,
-          parsed.data.command,
-          user.id
-        );
-        broadcastKaraokeQueueUpdated(io, payload.roomId, result.queue, 'status_changed');
+        // Broadcast to channel strictly after commit; isolate publication errors from ack
+        publishCommittedSocketBroadcast(payload.roomId, () => {
+          broadcastKaraokePlaybackUpdated(
+            io,
+            payload.roomId!,
+            result.playback,
+            parsed.data.command,
+            user.id
+          );
+        });
+        publishCommittedSocketBroadcast(payload.roomId, () => {
+          broadcastKaraokeQueueUpdated(io, payload.roomId!, result.queue, 'status_changed');
+        });
 
         ack?.({
           success: true,

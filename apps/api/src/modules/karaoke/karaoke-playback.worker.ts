@@ -121,16 +121,22 @@ export class KaraokePlaybackWorker {
     this.isProcessing = true;
 
     let processedCount = 0;
+    const attemptedRoomIds: string[] = [];
 
     try {
       while (processedCount < maxRoomsPerCycle && !this.isStopping) {
-        const claimedState = await RoomPlaybackStateModel.claimDuePlayback(this.instanceId, 15000);
+        const claimedState = await RoomPlaybackStateModel.claimDuePlayback(
+          this.instanceId,
+          15000,
+          attemptedRoomIds
+        );
         if (!claimedState) {
-          // No more overdue playbacks ready to claim
+          // No more overdue playbacks ready to claim in this cycle
           break;
         }
 
         const roomId = claimedState.roomId.toString();
+        attemptedRoomIds.push(roomId);
         const leaseToken = claimedState.leaseToken || '';
         const playbackVersion = claimedState.playbackVersion;
         const currentQueueItemId = claimedState.currentQueueItemId
@@ -145,12 +151,13 @@ export class KaraokePlaybackWorker {
             leaseToken,
             'lease_worker'
           );
+          processedCount++;
+        } catch (err) {
+          logger.error({ err, roomId, instanceId: this.instanceId }, 'Error completing due playback for room');
         } finally {
           // Always release or clean up lease
           await RoomPlaybackStateModel.releasePlaybackLease(roomId, leaseToken);
         }
-
-        processedCount++;
       }
     } finally {
       this.isProcessing = false;
@@ -185,8 +192,16 @@ export class KaraokePlaybackWorker {
     if (result) {
       const io = getSocketServer();
       if (io) {
-        broadcastKaraokePlaybackUpdated(io, roomId, result.playback);
-        broadcastKaraokeQueueUpdated(io, roomId, result.queue, 'status_changed');
+        try {
+          broadcastKaraokePlaybackUpdated(io, roomId, result.playback);
+        } catch (err) {
+          logger.error({ err, roomId }, 'Post-commit playback broadcast failed in worker');
+        }
+        try {
+          broadcastKaraokeQueueUpdated(io, roomId, result.queue, 'status_changed');
+        } catch (err) {
+          logger.error({ err, roomId }, 'Post-commit queue broadcast failed in worker');
+        }
       }
     }
   }

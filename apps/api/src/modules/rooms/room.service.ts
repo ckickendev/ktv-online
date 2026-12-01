@@ -25,6 +25,7 @@ import {
   broadcastMicLifecycleUpdate,
   broadcastMicRoomClosed,
 } from '../mic/mic.events.js';
+import { spatialService } from '../spatial/spatial.service.js';
 import { getSocketServer } from '../../realtime/socket.server.js';
 import { getRoomChannel } from '../../realtime/room.events.js';
 import {
@@ -187,6 +188,13 @@ export class RoomService {
       status: 'active',
       joinedAt: new Date(),
     });
+
+    // Initialize persistent spatial state for room host
+    try {
+      await spatialService.initializeMemberSpatialState(savedRoom._id.toString(), ownerId);
+    } catch (err) {
+      logger.error({ err, roomId: savedRoom._id, ownerId }, 'Error initializing host spatial state on room creation');
+    }
 
     // Record session initialization for history
     try {
@@ -360,6 +368,13 @@ export class RoomService {
       } catch (err) {
         logger.error({ err, roomId: id }, 'Error cleaning up mic ownership for closed room');
       }
+
+      // 8. Clean up persistent spatial member documents & room spatial coordinator on room closure
+      try {
+        await spatialService.handleRoomClosed(id);
+      } catch (err) {
+        logger.error({ err, roomId: id }, 'Error cleaning up spatial state for closed room');
+      }
     }
 
     return room;
@@ -410,6 +425,11 @@ export class RoomService {
       .exec();
 
     if (existingMembership) {
+      try {
+        await spatialService.initializeMemberSpatialState(roomId, userId);
+      } catch (err) {
+        logger.error({ err, roomId, userId }, 'Error ensuring spatial state on idempotent room join');
+      }
       return { success: true, membership: existingMembership, alreadyJoined: true };
     }
 
@@ -664,6 +684,13 @@ export class RoomService {
         // Non-blocking
       }
 
+      // Initialize persistent spatial state for newly joined / reactivated member
+      try {
+        await spatialService.initializeMemberSpatialState(roomId, userId);
+      } catch (err) {
+        logger.error({ err, roomId, userId }, 'Error initializing member spatial state on room join');
+      }
+
       return { success: true, membership: membership!, alreadyJoined: false };
     } catch (err: unknown) {
       // Rollback reserved capacity on unhandled membership persistence failure
@@ -781,6 +808,13 @@ export class RoomService {
       await broadcastMicLifecycleUpdate(getSocketServer(), roomId, micCleanup);
     } catch (err) {
       logger.error({ err, roomId, userId }, 'Error cleaning up mic ownership on member leave');
+    }
+
+    // Delete persistent spatial state and free any occupied seat for leaving member
+    try {
+      await spatialService.handleMemberDeparted(roomId, userId);
+    } catch (err) {
+      logger.error({ err, roomId, userId }, 'Error cleaning up spatial state on member leave');
     }
 
     return { success: true };
@@ -1054,6 +1088,13 @@ export class RoomService {
       await broadcastMicLifecycleUpdate(getSocketServer(), roomId, micCleanup);
     } catch (err) {
       logger.error({ err, roomId, targetUserId }, 'Error cleaning up mic ownership on member kick');
+    }
+
+    // Delete persistent spatial state and free any occupied seat for kicked member
+    try {
+      await spatialService.handleMemberDeparted(roomId, targetUserId);
+    } catch (err) {
+      logger.error({ err, roomId, targetUserId }, 'Error cleaning up spatial state on member kick');
     }
 
     return { success: true };

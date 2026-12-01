@@ -13,9 +13,18 @@ import {
   broadcastKaraokeQueueUpdated,
 } from '../../realtime/karaoke.events.js';
 import { sendError } from '../../utils/response.js';
+import { logger } from '../../utils/logger.js';
 import { UnsupportedTopologyError } from '../../database/transaction.js';
 import { audioSourceService } from './audio-source.service.js';
 import { lyricsService } from './lyrics.service.js';
+
+function publishCommittedKaraokeUpdate(roomId: string, fn: () => void): void {
+  try {
+    fn();
+  } catch (err) {
+    logger.error({ err, roomId }, 'Post-commit karaoke Socket.IO broadcast failed');
+  }
+}
 
 export class KaraokeController {
   /**
@@ -84,11 +93,15 @@ export class KaraokeController {
 
       const result = await karaokeService.addToQueue(roomId, user.id, parsed.data);
 
-      // Broadcast changes via Socket.IO
+      // Broadcast changes via Socket.IO strictly after commit; isolate publication errors
       const io = getSocketServer();
       if (io) {
-        broadcastKaraokeQueueUpdated(io, roomId, result.queue, 'added', result.addedItem.id);
-        broadcastKaraokePlaybackUpdated(io, roomId, result.playback);
+        publishCommittedKaraokeUpdate(roomId, () => {
+          broadcastKaraokeQueueUpdated(io, roomId, result.queue, 'added', result.addedItem.id);
+        });
+        publishCommittedKaraokeUpdate(roomId, () => {
+          broadcastKaraokePlaybackUpdated(io, roomId, result.playback);
+        });
       }
 
       res.status(201).json(result);
@@ -144,8 +157,12 @@ export class KaraokeController {
 
       const io = getSocketServer();
       if (io) {
-        broadcastKaraokeQueueUpdated(io, roomId, result.queue, 'removed', itemId);
-        broadcastKaraokePlaybackUpdated(io, roomId, result.playback);
+        publishCommittedKaraokeUpdate(roomId, () => {
+          broadcastKaraokeQueueUpdated(io, roomId, result.queue, 'removed', itemId);
+        });
+        publishCommittedKaraokeUpdate(roomId, () => {
+          broadcastKaraokePlaybackUpdated(io, roomId, result.playback);
+        });
       }
 
       res.status(200).json(result);
@@ -194,7 +211,9 @@ export class KaraokeController {
 
       const io = getSocketServer();
       if (io) {
-        broadcastKaraokeQueueUpdated(io, roomId, updatedQueue, 'reordered');
+        publishCommittedKaraokeUpdate(roomId, () => {
+          broadcastKaraokeQueueUpdated(io, roomId, updatedQueue, 'reordered');
+        });
       }
 
       res.status(200).json(updatedQueue);
@@ -278,8 +297,12 @@ export class KaraokeController {
 
       const io = getSocketServer();
       if (io) {
-        broadcastKaraokePlaybackUpdated(io, roomId, result.playback, parsed.data.command, user.id);
-        broadcastKaraokeQueueUpdated(io, roomId, result.queue, 'status_changed');
+        publishCommittedKaraokeUpdate(roomId, () => {
+          broadcastKaraokePlaybackUpdated(io, roomId, result.playback, parsed.data.command, user.id);
+        });
+        publishCommittedKaraokeUpdate(roomId, () => {
+          broadcastKaraokeQueueUpdated(io, roomId, result.queue, 'status_changed');
+        });
       }
 
       res.status(200).json(result);

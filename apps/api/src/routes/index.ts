@@ -10,6 +10,7 @@ import { invitationRoutes } from '../modules/rooms/invitation.routes.js';
 import { historyRoutes } from '../modules/history/history.routes.js';
 import { friendshipRoutes } from '../modules/friends/friendship.routes.js';
 import { micRoutes } from '../modules/mic/mic.routes.js';
+import { spatialRoutes } from '../modules/spatial/spatial.routes.js';
 
 export const apiV1Router = Router();
 
@@ -24,3 +25,4 @@ apiV1Router.use('/', chatRoutes);
 apiV1Router.use('/', voiceRoutes);
 apiV1Router.use('/', karaokeRoutes);
 apiV1Router.use('/', micRoutes);
+apiV1Router.use('/', spatialRoutes);

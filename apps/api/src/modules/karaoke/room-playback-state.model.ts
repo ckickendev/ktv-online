@@ -27,7 +27,8 @@ export interface IRoomPlaybackStateDocument extends IRoomPlaybackState, Document
 export interface IRoomPlaybackStateModel extends Model<IRoomPlaybackStateDocument> {
   claimDuePlayback(
     instanceId: string,
-    leaseDurationMs?: number
+    leaseDurationMs?: number,
+    excludeRoomIds?: (Types.ObjectId | string)[]
   ): Promise<IRoomPlaybackStateDocument | null>;
   releasePlaybackLease(
     roomId: Types.ObjectId | string,
@@ -157,21 +158,30 @@ RoomPlaybackStateSchema.index({ status: 1, playbackExpiresAt: 1, leaseExpiresAt:
  */
 RoomPlaybackStateSchema.statics.claimDuePlayback = async function (
   instanceId: string,
-  leaseDurationMs: number = 15000
+  leaseDurationMs: number = 15000,
+  excludeRoomIds?: (Types.ObjectId | string)[]
 ): Promise<IRoomPlaybackStateDocument | null> {
   const now = new Date();
   const leaseExpiresAt = new Date(now.getTime() + leaseDurationMs);
   const leaseToken = crypto.randomUUID();
 
+  const filter: Record<string, unknown> = {
+    status: 'playing',
+    playbackExpiresAt: { $lte: now },
+    $or: [
+      { leaseExpiresAt: null },
+      { leaseExpiresAt: { $lte: now } },
+    ],
+  };
+
+  if (excludeRoomIds && excludeRoomIds.length > 0) {
+    filter.roomId = {
+      $nin: excludeRoomIds.map((id) => (typeof id === 'string' ? new Types.ObjectId(id) : id)),
+    };
+  }
+
   return this.findOneAndUpdate(
-    {
-      status: 'playing',
-      playbackExpiresAt: { $lte: now },
-      $or: [
-        { leaseExpiresAt: null },
-        { leaseExpiresAt: { $lte: now } },
-      ],
-    },
+    filter,
     {
       $set: {
         claimedBy: instanceId,
