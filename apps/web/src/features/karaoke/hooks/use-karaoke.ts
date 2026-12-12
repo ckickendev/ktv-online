@@ -73,12 +73,12 @@ export function useKaraoke(roomId: string, options: UseKaraokeOptions = {}) {
     }
   }, [playback?.playbackVersion]);
 
-  // 3. Socket.IO Realtime Listeners
+  // 3. Socket.IO Realtime Listeners (subscribes to socketManager status so full-page reloads attach after silent auth refresh)
   useEffect(() => {
     if (!enabled || !roomId) return;
 
-    const socket = socketManager.getSocket();
-    if (!socket) return;
+    type ManagedSocket = NonNullable<ReturnType<typeof socketManager.getSocket>>;
+    let boundSocket: ManagedSocket | null = null;
 
     const handleQueueUpdated = (payload: KaraokeQueueUpdatedPayload) => {
       if (payload.roomId !== roomId) return;
@@ -109,30 +109,59 @@ export function useKaraoke(roomId: string, options: UseKaraokeOptions = {}) {
     };
 
     const handleConnect = () => {
-      socket.emit(SOCKET_EVENTS.CLIENT.KARAOKE_STATE_REQUEST, { roomId });
+      boundSocket?.emit(SOCKET_EVENTS.CLIENT.KARAOKE_STATE_REQUEST, { roomId });
       clockSyncService.sync(3).catch(() => {});
     };
 
     const handleVisibilityChange = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
-        socket.emit(SOCKET_EVENTS.CLIENT.KARAOKE_STATE_REQUEST, { roomId });
+        boundSocket?.emit(SOCKET_EVENTS.CLIENT.KARAOKE_STATE_REQUEST, { roomId });
         clockSyncService.sync(2).catch(() => {});
       }
     };
 
-    socket.on('connect', handleConnect);
-    socket.on(SOCKET_EVENTS.SERVER.KARAOKE_QUEUE_UPDATED, handleQueueUpdated);
-    socket.on(SOCKET_EVENTS.SERVER.KARAOKE_PLAYBACK_UPDATED, handlePlaybackUpdated);
-    socket.on(SOCKET_EVENTS.SERVER.KARAOKE_SNAPSHOT, handleSnapshot);
+    const detachSocket = (s: ManagedSocket) => {
+      s.off('connect', handleConnect);
+      s.off(SOCKET_EVENTS.SERVER.KARAOKE_QUEUE_UPDATED, handleQueueUpdated);
+      s.off(SOCKET_EVENTS.SERVER.KARAOKE_PLAYBACK_UPDATED, handlePlaybackUpdated);
+      s.off(SOCKET_EVENTS.SERVER.KARAOKE_SNAPSHOT, handleSnapshot);
+    };
+
+    const syncSocketListeners = () => {
+      const current = socketManager.getSocket();
+      if (current === boundSocket) return;
+      if (boundSocket) {
+        detachSocket(boundSocket);
+        boundSocket = null;
+      }
+      if (current) {
+        detachSocket(current);
+        current.on('connect', handleConnect);
+        current.on(SOCKET_EVENTS.SERVER.KARAOKE_QUEUE_UPDATED, handleQueueUpdated);
+        current.on(SOCKET_EVENTS.SERVER.KARAOKE_PLAYBACK_UPDATED, handlePlaybackUpdated);
+        current.on(SOCKET_EVENTS.SERVER.KARAOKE_SNAPSHOT, handleSnapshot);
+        boundSocket = current;
+        if (current.connected) {
+          current.emit(SOCKET_EVENTS.CLIENT.KARAOKE_STATE_REQUEST, { roomId });
+        }
+      }
+    };
+
+    syncSocketListeners();
+    const unsubscribeStatus = socketManager.subscribeStatus(() => {
+      syncSocketListeners();
+    });
+
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', handleVisibilityChange);
     }
 
     return () => {
-      socket.off('connect', handleConnect);
-      socket.off(SOCKET_EVENTS.SERVER.KARAOKE_QUEUE_UPDATED, handleQueueUpdated);
-      socket.off(SOCKET_EVENTS.SERVER.KARAOKE_PLAYBACK_UPDATED, handlePlaybackUpdated);
-      socket.off(SOCKET_EVENTS.SERVER.KARAOKE_SNAPSHOT, handleSnapshot);
+      unsubscribeStatus();
+      if (boundSocket) {
+        detachSocket(boundSocket);
+        boundSocket = null;
+      }
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', handleVisibilityChange);
       }

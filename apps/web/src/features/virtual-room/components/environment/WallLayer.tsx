@@ -2,16 +2,27 @@
 
 import React, { memo } from 'react';
 import { LAYER_PRIORITIES } from '../../engine/depth-sorting';
+import type { StagePresentation } from '../../engine/scene-types';
 
 interface WallLayerProps {
+  stagePresentation?: StagePresentation;
   currentSongTitle?: string | null;
   currentSingerName?: string | null;
 }
 
 export const WallLayer = memo(function WallLayer({
+  stagePresentation,
   currentSongTitle,
   currentSingerName,
 }: WallLayerProps) {
+  const micStatusDisplay =
+    stagePresentation !== undefined
+      ? stagePresentation.status === 'occupied' && stagePresentation.singer
+        ? `On Mic: ${stagePresentation.singer.displayName}`
+        : stagePresentation.status === 'requested'
+        ? 'Mic Requests Waiting'
+        : 'Stage Mic Open'
+      : null;
   // Height of back isometric walls in logical pixels
   const wallHeight = 140;
 
@@ -166,6 +177,7 @@ export const WallLayer = memo(function WallLayer({
               ★ KTV STAGE ★
             </text>
             <text
+              data-testid="wall-song-title"
               x="10"
               y="10"
               fill="#38bdf8"
@@ -174,10 +186,28 @@ export const WallLayer = memo(function WallLayer({
             >
               {currentSongTitle ? `♪ ${currentSongTitle}` : 'Waiting for Song...'}
             </text>
-            {currentSingerName && (
-              <text x="10" y="24" fill="#a855f7" fontSize="7">
-                {`Singer: ${currentSingerName}`}
+            {micStatusDisplay !== null ? (
+              <text
+                data-testid="wall-mic-status"
+                x="10"
+                y="24"
+                fill={
+                  stagePresentation?.status === 'occupied'
+                    ? '#34d399'
+                    : stagePresentation?.status === 'requested'
+                    ? '#fbbf24'
+                    : '#94a3b8'
+                }
+                fontSize="7"
+              >
+                {micStatusDisplay}
               </text>
+            ) : (
+              currentSingerName && (
+                <text x="10" y="24" fill="#a855f7" fontSize="7">
+                  {`Singer: ${currentSingerName}`}
+                </text>
+              )
             )}
           </g>
         </g>

@@ -1,4 +1,5 @@
 import React from 'react';
+import type { StagePresentationStatus } from '../engine/scene-types';
 
 /**
  * Procedural Isometric Floor Diamond (64x32)
@@ -231,23 +232,81 @@ export function ProceduralSpeaker({ width = 48, height = 64 }: { width?: number;
 /**
  * Procedural Gold Stage Microphone Stand (Footprint: 1 col x 1 row)
  */
-export function ProceduralMicrophoneStand({ width = 32, height = 56 }: { width?: number; height?: number }) {
+export function ProceduralMicrophoneStand({
+  width = 32,
+  height = 56,
+  status = 'empty',
+}: {
+  width?: number;
+  height?: number;
+  status?: StagePresentationStatus;
+}) {
+  const baseStroke =
+    status === 'occupied'
+      ? '#34d399'
+      : status === 'requested'
+      ? '#f59e0b'
+      : '#eab308';
+
+  const clipFill =
+    status === 'occupied'
+      ? '#a855f7'
+      : status === 'requested'
+      ? '#f59e0b'
+      : '#f59e0b';
+
+  const clipStroke =
+    status === 'occupied'
+      ? '#e9d5ff'
+      : status === 'requested'
+      ? '#fde68a'
+      : '#fef08a';
+
   return (
     <svg
       width={width}
       height={height}
       viewBox="0 0 32 56"
+      data-testid="procedural-mic-stand"
+      data-mic-status={status}
       className="pixel-art pointer-events-none select-none"
       style={{ imageRendering: 'pixelated' }}
     >
+      {/* Subtle State Halo on Stage Floor */}
+      {status === 'requested' && (
+        <ellipse
+          data-testid="mic-stand-requested-ring"
+          cx="16"
+          cy="50"
+          rx="12"
+          ry="5.5"
+          fill="rgba(245, 158, 11, 0.16)"
+          stroke="#f59e0b"
+          strokeWidth="1"
+          strokeDasharray="2 2"
+        />
+      )}
+      {status === 'occupied' && (
+        <ellipse
+          data-testid="mic-stand-occupied-ring"
+          cx="16"
+          cy="50"
+          rx="12"
+          ry="5.5"
+          fill="rgba(52, 211, 153, 0.18)"
+          stroke="#34d399"
+          strokeWidth="1"
+        />
+      )}
+
       {/* Round Base */}
-      <ellipse cx="16" cy="50" rx="9" ry="4" fill="#1e293b" stroke="#eab308" strokeWidth="1" />
+      <ellipse cx="16" cy="50" rx="9" ry="4" fill="#1e293b" stroke={baseStroke} strokeWidth="1" />
 
       {/* Vertical Chrome Rod */}
       <line x1="16" y1="50" x2="16" y2="16" stroke="#fbbf24" strokeWidth="1.5" />
 
       {/* Mic Boom Clip & Capsule */}
-      <circle cx="16" cy="14" r="3" fill="#f59e0b" stroke="#fef08a" strokeWidth="1" />
+      <circle cx="16" cy="14" r="3" fill={clipFill} stroke={clipStroke} strokeWidth="1" />
       <line x1="16" y1="12" x2="16" y2="6" stroke="#94a3b8" strokeWidth="1.5" />
       <ellipse cx="16" cy="6" rx="2.5" ry="3.5" fill="#cbd5e1" stroke="#f8fafc" strokeWidth="0.75" />
     </svg>

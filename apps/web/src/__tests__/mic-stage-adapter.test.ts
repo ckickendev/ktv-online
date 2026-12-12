@@ -253,22 +253,33 @@ describe('S3.5.2 – Official Singer Scene Adapter (toStagePresentation)', () =>
       }
     });
 
-    it('fails safely to empty when state is OCCUPIED but currentSinger is missing', () => {
-      const missingSinger = makeSnapshot({
+    it('fails safely without a singer when state is OCCUPIED but currentSinger is missing (requested if queue non-empty, else empty)', () => {
+      const missingSingerWithPending = makeSnapshot({
         state: 'OCCUPIED',
         currentSinger: null,
         currentSingerId: 'u-missing',
         pendingRequests: [makePending(1)],
       });
 
-      expect(toStagePresentation(missingSinger)).toEqual({
-        status: 'empty',
+      expect(toStagePresentation(missingSingerWithPending)).toEqual({
+        status: 'requested',
         singer: null,
         pendingCount: 1,
       });
+
+      const missingSingerEmptyQueue = makeSnapshot({
+        state: 'OCCUPIED',
+        currentSinger: null,
+        currentSingerId: 'u-missing',
+        pendingRequests: [],
+      });
+
+      expect(toStagePresentation(missingSingerEmptyQueue)).toBe(
+        EMPTY_STAGE_PRESENTATION
+      );
     });
 
-    it('fails safely to empty when state is OCCUPIED with missing, blank, or mismatched userId', () => {
+    it('fails safely without a singer when state is OCCUPIED with missing, blank, or mismatched userId', () => {
       const blankSingerUserId = makeSnapshot({
         state: 'OCCUPIED',
         currentSingerId: '',
@@ -304,7 +315,7 @@ describe('S3.5.2 – Official Singer Scene Adapter (toStagePresentation)', () =>
         pendingRequests: [makePending(1), makePending(2)],
       });
       expect(toStagePresentation(mismatchedIds)).toEqual({
-        status: 'empty',
+        status: 'requested',
         singer: null,
         pendingCount: 2,
       });

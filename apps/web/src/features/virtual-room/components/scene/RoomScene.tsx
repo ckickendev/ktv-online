@@ -1,7 +1,11 @@
 'use client';
 
-import React, { memo, useState, useMemo } from 'react';
-import { SceneEntity, VirtualRoomVoiceMap } from '../../engine/scene-types';
+import React, { memo, useState, useMemo, useEffect } from 'react';
+import {
+  SceneEntity,
+  StagePresentation,
+  VirtualRoomVoiceMap,
+} from '../../engine/scene-types';
 import { LAYER_PRIORITIES } from '../../engine/depth-sorting';
 import { FloorLayer } from '../environment/FloorLayer';
 import { WallLayer } from '../environment/WallLayer';
@@ -10,11 +14,14 @@ import { SceneRenderer } from './SceneRenderer';
 
 export const DEFAULT_S1_ROOM_ENTITIES: SceneEntity[] = [
   // 1. Raised Karaoke Stage Platform (Footprint 4 cols x 3 rows)
+  // Explicit back-corner depthAnchor prevents the flat stage floor surface from sorting
+  // in front of entities standing on top of it (mic_stand_1 at (5,2) and chibi_singer_1 at (6,2)).
   {
     id: 'stage_platform_1',
     type: 'stage',
     position: { col: 4, row: 1, elevation: 0 },
     footprint: { widthCols: 4, depthRows: 3 },
+    depthAnchor: { col: 4, row: 1, elevation: 0 },
     layerPriority: LAYER_PRIORITIES.STAGE_ELEMENT,
     assetId: 'stage_platform',
   },
@@ -103,11 +110,62 @@ export const DEFAULT_S1_ROOM_ENTITIES: SceneEntity[] = [
 export function bindVoiceParticipantsToSceneEntities(
   baseEntities: SceneEntity[],
   options: {
+    stagePresentation?: StagePresentation;
     currentSingerId?: string | null;
     voiceParticipantsMap?: VirtualRoomVoiceMap;
   }
 ): SceneEntity[] {
-  const { currentSingerId, voiceParticipantsMap } = options;
+  const { stagePresentation, currentSingerId, voiceParticipantsMap } = options;
+
+  // Authoritative mode (production room): StagePresentation governs stage singer exclusively
+  if (stagePresentation !== undefined) {
+    const officialSinger =
+      stagePresentation.status === 'occupied' &&
+      stagePresentation.singer &&
+      stagePresentation.singer.userId.trim().length > 0
+        ? stagePresentation.singer
+        : null;
+
+    const audienceUserIds =
+      voiceParticipantsMap && voiceParticipantsMap.size > 0
+        ? Array.from(voiceParticipantsMap.keys()).filter(
+            (uid) => !officialSinger || uid !== officialSinger.userId
+          )
+        : [];
+
+    let audienceCursor = 0;
+    const resolved: SceneEntity[] = [];
+
+    for (const entity of baseEntities) {
+      if (entity.id === 'chibi_singer_1') {
+        if (!officialSinger) {
+          // Hide static demo singer when mic is empty or requested
+          continue;
+        }
+        resolved.push({
+          ...entity,
+          userId: officialSinger.userId,
+          displayName: officialSinger.displayName,
+        });
+        continue;
+      }
+
+      if (entity.assetId === 'chibi_audience' && !entity.userId) {
+        const assignedUserId = audienceUserIds[audienceCursor];
+        if (assignedUserId) {
+          audienceCursor += 1;
+          resolved.push({ ...entity, userId: assignedUserId });
+          continue;
+        }
+      }
+
+      resolved.push(entity);
+    }
+
+    return resolved;
+  }
+
+  // Legacy demo/preview mode (stagePresentation omitted, e.g. /virtual-room-preview)
   if (!voiceParticipantsMap || voiceParticipantsMap.size === 0) {
     return baseEntities.map((entity) =>
       entity.id === 'chibi_singer_1' && currentSingerId
@@ -139,6 +197,7 @@ export function bindVoiceParticipantsToSceneEntities(
 
 interface RoomSceneProps {
   entities?: SceneEntity[];
+  stagePresentation?: StagePresentation;
   currentSongTitle?: string | null;
   currentSingerName?: string | null;
   currentSingerId?: string | null;
@@ -151,6 +210,7 @@ interface RoomSceneProps {
 
 export const RoomScene = memo(function RoomScene({
   entities = DEFAULT_S1_ROOM_ENTITIES,
+  stagePresentation,
   currentSongTitle,
   currentSingerName,
   currentSingerId,
@@ -166,11 +226,22 @@ export const RoomScene = memo(function RoomScene({
   const boundEntities = useMemo(
     () =>
       bindVoiceParticipantsToSceneEntities(entities, {
+        stagePresentation,
         currentSingerId,
         voiceParticipantsMap,
       }),
-    [entities, currentSingerId, voiceParticipantsMap]
+    [entities, stagePresentation, currentSingerId, voiceParticipantsMap]
   );
+
+  // Clear stale selection if the selected entity (e.g. chibi_singer_1) disappears from scene
+  useEffect(() => {
+    if (
+      selectedEntityId &&
+      !boundEntities.some((entity) => entity.id === selectedEntityId)
+    ) {
+      setSelectedEntityId(null);
+    }
+  }, [boundEntities, selectedEntityId]);
 
   const handleTileClick = (col: number, row: number) => {
     setSelectedTile({ col, row });
@@ -201,6 +272,7 @@ export const RoomScene = memo(function RoomScene({
 
       {/* 2. Isometric Wall Layer & Stage Screen Frame */}
       <WallLayer
+        stagePresentation={stagePresentation}
         currentSongTitle={currentSongTitle}
         currentSingerName={currentSingerName}
       />
@@ -208,6 +280,7 @@ export const RoomScene = memo(function RoomScene({
       {/* 3. Depth-Sorted Scene Entities (Furniture, Stage, Avatars) */}
       <SceneRenderer
         entities={boundEntities}
+        stagePresentation={stagePresentation}
         onEntityClick={handleEntityClick}
         selectedEntityId={selectedEntityId}
         currentSingerName={currentSingerName}
@@ -219,7 +292,9 @@ export const RoomScene = memo(function RoomScene({
       {/* 4. Ambient Atmosphere & Lighting Overlay */}
       <AtmosphereLayer
         preset={atmospherePreset}
-        isStageActive={Boolean(currentSongTitle)}
+        isStageActive={Boolean(
+          currentSongTitle || stagePresentation?.status === 'occupied'
+        )}
       />
     </div>
   );

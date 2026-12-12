@@ -26,6 +26,7 @@ import {
 } from '@/features/mic';
 import { RoomMemberList } from '@/components/shared/room-member-list';
 import { useRoomState } from '@/hooks/use-room-state';
+import { useKaraoke } from '@/features/karaoke';
 
 const {
   mockListeners,
@@ -35,12 +36,20 @@ const {
   mockGetMicSnapshot,
   mockGetRoomState,
   mockGetRoomVersion,
+  mockAuthState,
 } = vi.hoisted(() => {
   const listeners: Record<string, Array<(...args: unknown[]) => void>> = {};
   const statusSubs = new Set<(status: SocketConnectionStatus) => void>();
   const state = {
     status: 'connected' as SocketConnectionStatus,
     socketEnabled: true,
+  };
+  const auth = {
+    user: { id: 'user-member-1', username: 'member1' } as {
+      id: string;
+      username: string;
+    } | null,
+    isAuthenticated: true,
   };
 
   const sock = {
@@ -67,6 +76,7 @@ const {
     mockGetMicSnapshot: vi.fn(),
     mockGetRoomState: vi.fn(),
     mockGetRoomVersion: vi.fn(),
+    mockAuthState: auth,
   };
 });
 
@@ -100,10 +110,7 @@ vi.mock('@/lib/api/endpoints/rooms', () => ({
 }));
 
 vi.mock('@/hooks/use-auth', () => ({
-  useAuth: () => ({
-    user: { id: 'user-member-1', username: 'member1' },
-    isAuthenticated: true,
-  }),
+  useAuth: () => mockAuthState,
 }));
 
 const ROOM_A = '65f000000000000000000001';
@@ -168,6 +175,8 @@ describe('S3.4.2 Virtual Microphone Ownership – Store, Socket, Hook & UI', () 
     mockSocketState.status = 'connected';
     mockSocketState.socketEnabled = true;
     mockSocket.connected = true;
+    mockAuthState.user = { id: 'user-member-1', username: 'member1' };
+    mockAuthState.isAuthenticated = true;
     useMicStore.getState().reset();
     mockGetMicSnapshot.mockResolvedValue(buildSnapshot({ ownershipVersion: 1 }));
   });
@@ -606,6 +615,152 @@ describe('S3.4.2 Virtual Microphone Ownership – Store, Socket, Hook & UI', () 
       expect(result.current.roomState.isRoomChannelJoined).toBe(true);
       expect(result.current.mic.isSocketRoomReady).toBe(true);
       expect(result.current.mic.canRequestMic).toBe(true);
+    });
+
+    it('recovers viewer membership and joins room socket channel when silent auth refresh completes after initial mount', async () => {
+      // Simulate initial full-page load before silent refresh completes (no token, unauthenticated)
+      mockAuthState.user = null;
+      mockAuthState.isAuthenticated = false;
+      mockSocketState.socketEnabled = false;
+      mockSocketState.status = 'disconnected';
+
+      mockGetRoomState
+        .mockResolvedValueOnce({
+          room: {
+            id: ROOM_A,
+            name: 'Test Lounge',
+            ownerId: 'host-1',
+            roomType: 'vip',
+            visibility: 'public',
+            capacity: 10,
+            status: 'active',
+            category: 'pop',
+            currentParticipantsCount: 2,
+            createdAt: BASE_ISO,
+            updatedAt: BASE_ISO,
+          },
+          host: { id: 'host-1', username: 'host', displayName: 'Host', avatar: null },
+          members: [],
+          presence: [],
+          viewer: { isMember: false, role: 'none', isMuted: false, isKicked: false },
+          version: 3,
+        })
+        .mockResolvedValueOnce({
+          room: {
+            id: ROOM_A,
+            name: 'Test Lounge',
+            ownerId: 'host-1',
+            roomType: 'vip',
+            visibility: 'public',
+            capacity: 10,
+            status: 'active',
+            category: 'pop',
+            currentParticipantsCount: 2,
+            createdAt: BASE_ISO,
+            updatedAt: BASE_ISO,
+          },
+          host: { id: 'host-1', username: 'host', displayName: 'Host', avatar: null },
+          members: [],
+          presence: ['user-member-1'],
+          viewer: { isMember: true, role: 'member', isMuted: false, isKicked: false },
+          version: 3,
+        });
+
+      mockSocket.emit.mockImplementation(
+        (event: string, _payload: unknown, ack?: (res: unknown) => void) => {
+          if (event === SOCKET_EVENTS.CLIENT.ROOM_JOIN) {
+            ack?.({ success: true, data: { roomId: ROOM_A, totalOnline: 1 } });
+          }
+        }
+      );
+
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      const wrapper = ({ children }: { children: React.ReactNode }) => (
+        <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+      );
+
+      const { result, rerender } = renderHook(
+        () => {
+          const roomState = useRoomState(ROOM_A, { enabled: true });
+          const mic = useMicOwnership({
+            roomId: ROOM_A,
+            enabled: true,
+            currentUserId: mockAuthState.user?.id,
+            isRoomChannelJoined: roomState.isRoomChannelJoined,
+            connectionStatus: roomState.connectionStatus,
+            isMember: roomState.viewer.isMember,
+            isHost: roomState.viewer.role === 'host',
+            isMuted: roomState.viewer.isMuted,
+          });
+          return { roomState, mic };
+        },
+        { wrapper }
+      );
+
+      await waitFor(() => {
+        expect(mockGetRoomState).toHaveBeenCalledTimes(1);
+      });
+      expect(result.current.roomState.viewer.isMember).toBe(false);
+      expect(result.current.roomState.isRoomChannelJoined).toBe(false);
+      expect(result.current.mic.canRequestMic).toBe(false);
+
+      // Simulate silent refresh completing -> token + user populated
+      act(() => {
+        mockAuthState.user = { id: 'user-member-1', username: 'member1' };
+        mockAuthState.isAuthenticated = true;
+        mockSocketState.socketEnabled = true;
+        setSocketStatus('connected', true);
+      });
+      rerender();
+
+      await waitFor(() => {
+        expect(mockGetRoomState).toHaveBeenCalledTimes(2);
+        expect(result.current.roomState.viewer.isMember).toBe(true);
+        expect(result.current.roomState.isRoomChannelJoined).toBe(true);
+        expect(result.current.mic.canRequestMic).toBe(true);
+      });
+    });
+
+    it('attaches useKaraoke socket listeners when socket connects after initial page-reload mount', async () => {
+      mockSocketState.socketEnabled = false;
+      mockSocketState.status = 'disconnected';
+
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      const wrapper = ({ children }: { children: React.ReactNode }) => (
+        <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+      );
+
+      const { unmount } = renderHook(
+        () => useKaraoke(ROOM_A, { enabled: true }),
+        { wrapper }
+      );
+
+      expect(
+        mockListeners[SOCKET_EVENTS.SERVER.KARAOKE_PLAYBACK_UPDATED] ?? []
+      ).toHaveLength(0);
+
+      // Silent auth refresh completes -> socket connects
+      act(() => {
+        mockSocketState.socketEnabled = true;
+        setSocketStatus('connected', true);
+      });
+
+      expect(
+        mockListeners[SOCKET_EVENTS.SERVER.KARAOKE_PLAYBACK_UPDATED]
+      ).toHaveLength(1);
+      expect(
+        mockListeners[SOCKET_EVENTS.SERVER.KARAOKE_QUEUE_UPDATED]
+      ).toHaveLength(1);
+
+      unmount();
+
+      expect(
+        mockListeners[SOCKET_EVENTS.SERVER.KARAOKE_PLAYBACK_UPDATED]
+      ).toHaveLength(0);
     });
 
     it('waits for room rejoin after reconnection before sending MIC_STATE_REQUEST', async () => {

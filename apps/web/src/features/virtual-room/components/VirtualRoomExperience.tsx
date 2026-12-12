@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Music2,
   Info,
@@ -33,7 +33,7 @@ interface VirtualRoomExperienceProps {
 export function VirtualRoomExperience({
   roomId: _roomId,
   roomName: _roomName,
-  stagePresentation: _stagePresentation,
+  stagePresentation,
   currentSongTitle,
   currentSingerName,
   currentSingerId,
@@ -46,6 +46,25 @@ export function VirtualRoomExperience({
   const [selectedEntity, setSelectedEntity] = useState<SceneEntity | null>(null);
   const [selectedCoords, setSelectedCoords] = useState<{ col: number; row: number } | null>(null);
   const [isLyricsHudExpanded, setIsLyricsHudExpanded] = useState(false);
+
+  // Prevent stale selectedEntity pointing to a removed or replaced stage singer
+  useEffect(() => {
+    if (stagePresentation === undefined) return;
+    setSelectedEntity((prev) => {
+      if (!prev || prev.id !== 'chibi_singer_1') return prev;
+      if (stagePresentation.status !== 'occupied' || !stagePresentation.singer) {
+        return null;
+      }
+      if (prev.userId && prev.userId !== stagePresentation.singer.userId) {
+        return null;
+      }
+      return {
+        ...prev,
+        userId: stagePresentation.singer.userId,
+        displayName: stagePresentation.singer.displayName,
+      };
+    });
+  }, [stagePresentation]);
 
   const handleTileClick = (col: number, row: number) => {
     setSelectedCoords({ col, row });
@@ -66,6 +85,7 @@ export function VirtualRoomExperience({
       <div className="relative w-full h-[540px] sm:h-[620px] rounded-3xl overflow-hidden border border-violet-500/30 shadow-2xl bg-[#030408]">
         <SceneViewport>
           <RoomScene
+            stagePresentation={stagePresentation}
             currentSongTitle={currentSongTitle}
             currentSingerName={currentSingerName}
             currentSingerId={currentSingerId}

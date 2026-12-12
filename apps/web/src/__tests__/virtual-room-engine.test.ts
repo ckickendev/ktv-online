@@ -11,9 +11,11 @@ import {
   getCameraTransformCss,
   clampCamera,
   viewportToWorld,
+  calculateDepth,
   SceneEntity,
   CameraState,
 } from '../features/virtual-room/engine/coordinate-system';
+import { DEFAULT_S1_ROOM_ENTITIES } from '../features/virtual-room/components/scene/RoomScene';
 
 describe('Virtual Room: 2:1 Isometric Coordinate Engine', () => {
   const tileDims = { width: 64, height: 32 };
@@ -163,6 +165,44 @@ describe('Virtual Room: Depth Sorting & Footprint Anchors', () => {
 
     expect(sorted1.map((e) => e.id)).toEqual(['entity_alpha', 'entity_beta']);
     expect(sorted2.map((e) => e.id)).toEqual(['entity_alpha', 'entity_beta']);
+  });
+
+  it('sorts DEFAULT_S1_ROOM_ENTITIES so stage_platform_1 renders behind mic_stand_1 and chibi_singer_1 while preserving lounge furniture order', () => {
+    const sorted = sortSceneEntities(DEFAULT_S1_ROOM_ENTITIES);
+    const orderedIds = sorted.map((e) => e.id);
+
+    const stagePlatform = DEFAULT_S1_ROOM_ENTITIES.find((e) => e.id === 'stage_platform_1')!;
+    const micStand = DEFAULT_S1_ROOM_ENTITIES.find((e) => e.id === 'mic_stand_1')!;
+    const stageSinger = DEFAULT_S1_ROOM_ENTITIES.find((e) => e.id === 'chibi_singer_1')!;
+
+    expect(calculateDepth(stagePlatform)).toBe(5050);
+    expect(calculateDepth(micStand)).toBeCloseTo(7050.014, 4);
+    expect(calculateDepth(stageSinger)).toBeCloseTo(8040.014, 4);
+
+    // Stage platform renders behind both microphone stand and official singer
+    expect(orderedIds.indexOf('stage_platform_1')).toBeLessThan(
+      orderedIds.indexOf('mic_stand_1')
+    );
+    expect(orderedIds.indexOf('stage_platform_1')).toBeLessThan(
+      orderedIds.indexOf('chibi_singer_1')
+    );
+    expect(orderedIds.indexOf('mic_stand_1')).toBeLessThan(
+      orderedIds.indexOf('chibi_singer_1')
+    );
+
+    // Lounge furniture & audience ordering remains intact
+    expect(orderedIds).toEqual([
+      'speaker_left',
+      'stage_platform_1',
+      'mic_stand_1',
+      'chibi_singer_1',
+      'speaker_right',
+      'coffee_table_1',
+      'chibi_audience_1',
+      'sofa_main_1',
+      'sofa_vip_1',
+      'chibi_vip_audience_2',
+    ]);
   });
 });
 

@@ -959,9 +959,6 @@ export default function RoomDetailPage() {
               roomName={room.name}
               stagePresentation={stagePresentation}
               currentSongTitle={karaoke.playback?.currentItem?.song?.title}
-              currentSingerName={karaoke.currentSingerName}
-              currentSingerId={currentSingerId}
-              isSingerSpeaking={isSingerSpeaking}
               voiceParticipantsMap={voice.voiceAdapterMap}
               atmospherePreset={room.atmospherePreset}
             />

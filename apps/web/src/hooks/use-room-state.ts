@@ -54,6 +54,7 @@ export function useRoomState(
 ): UseRoomStateReturn {
   const enabled = options?.enabled !== false && Boolean(roomId);
   const { user: currentUser } = useAuth();
+  const authenticatedUserId = currentUser?.id ?? null;
 
   const [room, setRoom] = useState<RoomSnapshotDto | null>(null);
   const [host, setHost] = useState<HostDto | null>(null);
@@ -434,11 +435,11 @@ export function useRoomState(
     }
   }, [applySnapshot, fetchSnapshot]);
 
-  // Initial load via REST
+  // Initial load via REST (re-hydrates viewer membership when silent auth refresh resolves)
   useEffect(() => {
     if (!enabled || !roomId) return;
     fetchSnapshot();
-  }, [enabled, roomId, fetchSnapshot]);
+  }, [enabled, roomId, authenticatedUserId, fetchSnapshot]);
 
   // Lost Final Event Detection: periodic background check and window focus/visibility reconciliation
   useEffect(() => {
@@ -636,7 +637,15 @@ export function useRoomState(
       socket.off(SOCKET_EVENTS.SERVER.ROOM_CLOSED, handleRoomClosedNotice);
       bufferedEventsRef.current = [];
     };
-  }, [enabled, roomId, applySnapshot, applyDomainMutation, refreshState, markChannelLeft]);
+  }, [
+    enabled,
+    roomId,
+    authenticatedUserId,
+    applySnapshot,
+    applyDomainMutation,
+    refreshState,
+    markChannelLeft,
+  ]);
 
   // If viewer just became an active member (e.g. joined a private room after initial visit)
   // while the socket is connected without an active channel join, subscribe to the room channel.

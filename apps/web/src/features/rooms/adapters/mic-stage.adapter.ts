@@ -27,8 +27,8 @@ export type MicStageAdapterInput = Pick<
  * - Never consults Karaoke playback or LiveKit voice state.
  * - Never returns `undefined` (returns `EMPTY_STAGE_PRESENTATION` on null/loading/invalid input).
  * - Never returns `'occupied'` without a validated `userId` and `username`.
- * - If `'OCCUPIED'` has missing or inconsistent singer identity, fails safely to `'empty'`
- *   with `singer: null` while preserving the authoritative `pendingCount`.
+ * - If `'OCCUPIED'` has missing or inconsistent singer identity, never renders a singer:
+ *   returns `'requested'` with authoritative `pendingCount` if requests exist, else `'empty'`.
  */
 export function toStagePresentation(
   micSnapshot: MicStageAdapterInput | null | undefined
@@ -89,7 +89,7 @@ export function toStagePresentation(
         !username
       ) {
         return pendingCount > 0
-          ? { status: 'empty', singer: null, pendingCount }
+          ? { status: 'requested', singer: null, pendingCount }
           : EMPTY_STAGE_PRESENTATION;
       }
 
