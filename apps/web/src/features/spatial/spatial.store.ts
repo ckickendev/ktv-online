@@ -131,16 +131,19 @@ export interface SpatialStoreState extends SpatialStoreData {
     latestLastClientSeq?: number;
   }) => void;
   rejectCommand: (
-    rejection: Pick<
-      SpatialCommandRejectedEvent,
-      | 'code'
-      | 'message'
-      | 'correlationId'
-      | 'latestMemberVersion'
-      | 'latestLastClientSeq'
-      | 'latestSpatialVersion'
-      | 'syncRequired'
-    >
+    rejection: Omit<
+      Pick<
+        SpatialCommandRejectedEvent,
+        | 'code'
+        | 'message'
+        | 'correlationId'
+        | 'latestMemberVersion'
+        | 'latestLastClientSeq'
+        | 'latestSpatialVersion'
+        | 'syncRequired'
+      >,
+      'code'
+    > & { code: SpatialCommandRejectedEvent['code'] | string }
   ) => { shouldResync: boolean };
 
   setSyncStatus: (status: SpatialSyncStatus) => void;

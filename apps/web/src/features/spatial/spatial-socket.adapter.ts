@@ -190,8 +190,8 @@ export function subscribeSpatialSocket(
 
 function emitWithValidatedAck<TPayload, TResult>(params: {
   eventName: string;
-  payloadSchema: z.ZodType<TPayload>;
-  resultSchema: z.ZodType<TResult>;
+  payloadSchema: z.ZodType<TPayload, z.ZodTypeDef, unknown>;
+  resultSchema: z.ZodType<TResult, z.ZodTypeDef, unknown>;
   payload: TPayload;
 }): Promise<SocketAckResponse<TResult>> {
   const { eventName, payloadSchema, resultSchema, payload } = params;

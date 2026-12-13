@@ -243,14 +243,20 @@ export function useRoomSpatial({
   // Enrich missing username/displayName/avatarUrl on delta-spawned members from room roster
   useEffect(() => {
     if (!isActive || !members || members.length === 0) return;
-    useSpatialStore.getState().enrichMemberProfiles(
-      members.map((m) => ({
-        userId: m.user.id,
-        username: m.user.username,
-        displayName: m.user.displayName ?? null,
-        avatarUrl: m.user.avatar ?? null,
-      }))
+    const profiles = members.flatMap((m) =>
+      m.user
+        ? [
+            {
+              userId: m.user.id,
+              username: m.user.username,
+              displayName: m.user.displayName ?? null,
+              avatarUrl: m.user.avatar ?? null,
+            },
+          ]
+        : []
     );
+    if (profiles.length === 0) return;
+    useSpatialStore.getState().enrichMemberProfiles(profiles);
   }, [isActive, members, storeState.spatialVersion]);
 
   // 2. Initial REST hydration (race-safe with room:join SPATIAL_STATE_SNAPSHOT via spatialVersion check)
@@ -523,7 +529,7 @@ export function useRoomSpatial({
       const code = ack.error?.code ?? 'SPATIAL_COMMAND_FAILED';
       // Bounded recovery: do NOT retry stale sequence/version commands indefinitely; resync snapshot once
       const { shouldResync } = useSpatialStore.getState().rejectCommand({
-        code: code as any,
+        code,
         message: ack.error?.message || 'Unable to move to that tile.',
         correlationId: command.correlationId,
         syncRequired:
@@ -588,7 +594,7 @@ export function useRoomSpatial({
 
       const code = ack.error?.code ?? 'SPATIAL_COMMAND_FAILED';
       const { shouldResync } = useSpatialStore.getState().rejectCommand({
-        code: code as any,
+        code,
         message: ack.error?.message || 'Unable to claim seat.',
         correlationId: command.correlationId,
         syncRequired:
@@ -646,7 +652,7 @@ export function useRoomSpatial({
 
       const code = ack.error?.code ?? 'SPATIAL_COMMAND_FAILED';
       const { shouldResync } = useSpatialStore.getState().rejectCommand({
-        code: code as any,
+        code,
         message: ack.error?.message || 'Unable to stand up from seat.',
         correlationId: command.correlationId,
         syncRequired:
