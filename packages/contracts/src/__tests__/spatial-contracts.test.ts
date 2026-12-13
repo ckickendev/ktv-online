@@ -5,9 +5,23 @@ import {
   RoomMemberSpatialStateSchema,
   RoomSpatialSnapshotDtoSchema,
   RoomSpatialStateSchema,
+  SOCKET_EVENTS,
+  SPATIAL_SOCKET_EVENTS,
+  SpatialCommandRejectedEventSchema,
   SpatialErrorCodeSchema,
+  SpatialMemberDepartedEventSchema,
+  SpatialMemberMovedEventSchema,
+  SpatialMemberSeatedEventSchema,
+  SpatialMemberStoodEventSchema,
   SpatialMoveCommandInputSchema,
   SpatialMoveResultDtoSchema,
+  SpatialMoveSocketCommandSchema,
+  SpatialRoomClosedEventSchema,
+  SpatialSeatOccupySocketCommandSchema,
+  SpatialSeatVacateSocketCommandSchema,
+  SpatialStateRequestCommandSchema,
+  SpatialStateSnapshotEventSchema,
+  SpatialSyncRequiredEventSchema,
   getRoomLayout,
   getSeatDefinition,
   isSeatAnchorTile,
@@ -197,6 +211,195 @@ describe('S4.2 Canonical Room Layout & Spatial Contracts', () => {
           memberVersion: 2,
           lastClientSeq: 1,
         },
+      }).success
+    ).toBe(true);
+  });
+
+  it('validates S4.3 Socket.IO command & event contracts and rejects unknown/forged client fields', () => {
+    expect(SOCKET_EVENTS.CLIENT.SPATIAL_STATE_REQUEST).toBe(SPATIAL_SOCKET_EVENTS.CLIENT.STATE_REQUEST);
+    expect(SOCKET_EVENTS.CLIENT.SPATIAL_MOVE).toBe(SPATIAL_SOCKET_EVENTS.CLIENT.MOVE);
+    expect(SOCKET_EVENTS.CLIENT.SPATIAL_SEAT_OCCUPY).toBe(SPATIAL_SOCKET_EVENTS.CLIENT.SEAT_OCCUPY);
+    expect(SOCKET_EVENTS.CLIENT.SPATIAL_SEAT_VACATE).toBe(SPATIAL_SOCKET_EVENTS.CLIENT.SEAT_VACATE);
+    expect(SOCKET_EVENTS.SERVER.SPATIAL_STATE_SNAPSHOT).toBe(SPATIAL_SOCKET_EVENTS.SERVER.STATE_SNAPSHOT);
+    expect(SOCKET_EVENTS.SERVER.SPATIAL_MEMBER_MOVED).toBe(SPATIAL_SOCKET_EVENTS.SERVER.MEMBER_MOVED);
+    expect(SOCKET_EVENTS.SERVER.SPATIAL_MEMBER_SEATED).toBe(SPATIAL_SOCKET_EVENTS.SERVER.MEMBER_SEATED);
+    expect(SOCKET_EVENTS.SERVER.SPATIAL_MEMBER_STOOD).toBe(SPATIAL_SOCKET_EVENTS.SERVER.MEMBER_STOOD);
+    expect(SOCKET_EVENTS.SERVER.SPATIAL_MEMBER_DEPARTED).toBe(SPATIAL_SOCKET_EVENTS.SERVER.MEMBER_DEPARTED);
+    expect(SOCKET_EVENTS.SERVER.SPATIAL_ROOM_CLOSED).toBe(SPATIAL_SOCKET_EVENTS.SERVER.ROOM_CLOSED);
+    expect(SOCKET_EVENTS.SERVER.SPATIAL_SYNC_REQUIRED).toBe(SPATIAL_SOCKET_EVENTS.SERVER.SYNC_REQUIRED);
+    expect(SOCKET_EVENTS.SERVER.SPATIAL_COMMAND_REJECTED).toBe(SPATIAL_SOCKET_EVENTS.SERVER.COMMAND_REJECTED);
+
+    const roomId = '65f000000000000000000001';
+    const userId = '65f000000000000000000002';
+    const now = Date.now();
+
+    expect(
+      SpatialStateRequestCommandSchema.safeParse({ roomId, correlationId: 'req_1' }).success
+    ).toBe(true);
+    expect(
+      SpatialMoveSocketCommandSchema.safeParse({
+        roomId,
+        destination: { col: 4, row: 8 },
+        clientSeq: 1,
+        correlationId: 'move_1',
+        expectedMemberVersion: 1,
+      }).success
+    ).toBe(true);
+
+    // Client socket schemas strictly reject injected userId / unknown properties
+    expect(
+      SpatialMoveSocketCommandSchema.safeParse({
+        roomId,
+        userId,
+        destination: { col: 4, row: 8 },
+        clientSeq: 1,
+        correlationId: 'move_forged',
+      }).success
+    ).toBe(false);
+
+    expect(
+      SpatialSeatOccupySocketCommandSchema.safeParse({
+        roomId,
+        seatId: 'seat_vip_1',
+        clientSeq: 2,
+        correlationId: 'occ_1',
+      }).success
+    ).toBe(true);
+
+    expect(
+      SpatialSeatVacateSocketCommandSchema.safeParse({
+        roomId,
+        clientSeq: 3,
+        correlationId: 'vac_1',
+      }).success
+    ).toBe(true);
+
+    const baseMember = {
+      roomId,
+      userId,
+      position: { col: 4, row: 8, elevation: 0 },
+      direction: 'back' as const,
+      posture: 'standing' as const,
+      seatId: null,
+      memberVersion: 2,
+      lastClientSeq: 1,
+      updatedAt: new Date(now).toISOString(),
+    };
+
+    expect(
+      SpatialStateSnapshotEventSchema.safeParse({
+        roomId,
+        layoutId: DEFAULT_ROOM_LAYOUT_ID,
+        spatialVersion: 2,
+        avatars: [baseMember],
+        seats: [],
+        generatedAt: new Date(now).toISOString(),
+        serverTimestamp: now,
+        correlationId: 'req_1',
+      }).success
+    ).toBe(true);
+
+    expect(
+      SpatialMemberMovedEventSchema.safeParse({
+        roomId,
+        spatialVersion: 2,
+        userId,
+        memberVersion: 2,
+        from: { col: 4, row: 9, elevation: 0 },
+        to: { col: 4, row: 8, elevation: 0 },
+        path: [{ col: 4, row: 8, elevation: 0 }],
+        direction: 'back',
+        startedAt: now,
+        durationMs: 180,
+        vacatedSeatId: null,
+        memberState: baseMember,
+        correlationId: 'move_1',
+        serverTimestamp: now,
+      }).success
+    ).toBe(true);
+
+    expect(
+      SpatialMemberSeatedEventSchema.safeParse({
+        roomId,
+        spatialVersion: 3,
+        userId,
+        memberVersion: 3,
+        seatId: 'seat_vip_1',
+        previousSeatId: null,
+        memberState: {
+          ...baseMember,
+          posture: 'sitting',
+          seatId: 'seat_vip_1',
+          position: { col: 1, row: 5, elevation: 6 },
+          memberVersion: 3,
+          lastClientSeq: 2,
+        },
+        correlationId: 'occ_1',
+        serverTimestamp: now,
+      }).success
+    ).toBe(true);
+
+    expect(
+      SpatialMemberStoodEventSchema.safeParse({
+        roomId,
+        spatialVersion: 4,
+        userId,
+        memberVersion: 4,
+        seatId: null,
+        previousSeatId: 'seat_vip_1',
+        memberState: {
+          ...baseMember,
+          memberVersion: 4,
+          lastClientSeq: 3,
+        },
+        correlationId: 'vac_1',
+        serverTimestamp: now,
+      }).success
+    ).toBe(true);
+
+    expect(
+      SpatialMemberDepartedEventSchema.safeParse({
+        roomId,
+        spatialVersion: 5,
+        userId,
+        vacatedSeatId: 'seat_vip_1',
+        reason: 'kicked',
+        serverTimestamp: now,
+      }).success
+    ).toBe(true);
+
+    expect(
+      SpatialRoomClosedEventSchema.safeParse({
+        roomId,
+        finalSpatialVersion: 5,
+        reason: 'room_closed',
+        serverTimestamp: now,
+      }).success
+    ).toBe(true);
+
+    expect(
+      SpatialSyncRequiredEventSchema.safeParse({
+        roomId,
+        reason: 'VERSION_GAP_DETECTED',
+        expectedSpatialVersion: 4,
+        observedSpatialVersion: 6,
+        latestSpatialVersion: 6,
+        serverTimestamp: now,
+      }).success
+    ).toBe(true);
+
+    expect(
+      SpatialCommandRejectedEventSchema.safeParse({
+        roomId,
+        command: 'spatial:move',
+        code: 'STALE_CLIENT_SEQUENCE',
+        message: 'Stale clientSeq 1 (last accepted: 3)',
+        correlationId: 'move_stale',
+        latestMemberVersion: 4,
+        latestLastClientSeq: 3,
+        latestSpatialVersion: 5,
+        syncRequired: true,
+        serverTimestamp: now,
       }).success
     ).toBe(true);
   });

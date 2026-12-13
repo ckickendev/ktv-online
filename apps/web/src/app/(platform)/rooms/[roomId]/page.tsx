@@ -73,6 +73,7 @@ import {
 } from '@/features/karaoke';
 import { VirtualRoomExperience } from '@/features/virtual-room';
 import { MicOwnershipBar, useMicOwnership } from '@/features/mic';
+import { useRoomSpatial } from '@/features/spatial';
 import { toStagePresentation } from '@/features/rooms/adapters';
 import { cn } from '@/lib/utils';
 
@@ -223,6 +224,24 @@ export default function RoomDetailPage() {
       mic.isInitialized,
     ]
   );
+
+  // S4.4: Single-mount authoritative multiplayer spatial controller (independent from Mic & LiveKit)
+  const spatial = useRoomSpatial({
+    roomId,
+    enabled: Boolean(
+      roomId &&
+        isAuthenticated &&
+        isMember &&
+        room?.status !== 'closed' &&
+        !stateIsKicked &&
+        !isKicked
+    ),
+    currentUserId: currentUser?.id,
+    isRoomChannelJoined,
+    connectionStatus,
+    isMember,
+    members,
+  });
 
   // Real-time Stage Audience Reactions (Sprint 3.3)
   const stageReactions = useStageReactions(roomId, {
@@ -958,6 +977,7 @@ export default function RoomDetailPage() {
               roomId={roomId}
               roomName={room.name}
               stagePresentation={stagePresentation}
+              spatial={isMember ? spatial.sceneBinding : undefined}
               currentSongTitle={karaoke.playback?.currentItem?.song?.title}
               voiceParticipantsMap={voice.voiceAdapterMap}
               atmospherePreset={room.atmospherePreset}

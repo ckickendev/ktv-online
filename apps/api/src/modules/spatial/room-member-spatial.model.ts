@@ -9,6 +9,7 @@ import {
 export type CachedSpatialCommandSnapshot =
   | {
       kind: 'move';
+      payloadFingerprint: string;
       from: SpatialPosition;
       to: SpatialPosition;
       path: SpatialPosition[];
@@ -21,6 +22,7 @@ export type CachedSpatialCommandSnapshot =
     }
   | {
       kind: 'occupy_seat' | 'vacate_seat';
+      payloadFingerprint: string;
       action: 'occupied' | 'vacated';
       seatId: string | null;
       previousSeatId: string | null;

@@ -8,10 +8,12 @@ export function ProceduralFloorTile({
   variant = 'wood',
   isSelected = false,
   isHovered = false,
+  isPendingDestination = false,
 }: {
   variant?: 'wood' | 'stage' | 'carpet';
   isSelected?: boolean;
   isHovered?: boolean;
+  isPendingDestination?: boolean;
 }) {
   const fillColor =
     variant === 'stage'
@@ -20,7 +22,9 @@ export function ProceduralFloorTile({
       ? '#2e1065'
       : '#0f172a';
 
-  const strokeColor = isSelected
+  const strokeColor = isPendingDestination
+    ? '#34d399'
+    : isSelected
     ? '#38bdf8'
     : isHovered
     ? '#818cf8'
@@ -41,13 +45,22 @@ export function ProceduralFloorTile({
         points="32,1 63,16 32,31 1,16"
         fill={fillColor}
         stroke={strokeColor}
-        strokeWidth={isSelected || isHovered ? '1.5' : '1'}
+        strokeWidth={isPendingDestination || isSelected || isHovered ? '1.5' : '1'}
       />
       {/* Subtle isometric tile top lighting */}
       <polyline points="2,16 32,2 62,16" fill="none" stroke="rgba(255,255,255,0.08)" strokeWidth="1" />
       {/* Diamond center detail */}
       {variant === 'stage' && (
         <polygon points="32,7 48,16 32,25 16,16" fill="none" stroke="#6366f1" strokeWidth="0.75" opacity="0.4" />
+      )}
+      {/* Pending movement destination beacon */}
+      {isPendingDestination && (
+        <polygon
+          points="32,7 50,16 32,25 14,16"
+          fill="rgba(52, 211, 153, 0.22)"
+          stroke="#34d399"
+          strokeWidth="1.25"
+        />
       )}
     </svg>
   );
@@ -314,42 +327,145 @@ export function ProceduralMicrophoneStand({
 }
 
 /**
+ * Interactive Seat Cushion Hotspot Marker (44x24 isometric diamond)
+ */
+export function ProceduralSeatHotspot({
+  seatId,
+  occupiedBy = null,
+  occupantName = null,
+  isLocalOccupant = false,
+  isPendingClaim = false,
+}: {
+  seatId: string;
+  occupiedBy?: string | null;
+  occupantName?: string | null;
+  isLocalOccupant?: boolean;
+  isPendingClaim?: boolean;
+}) {
+  const isOccupied = Boolean(occupiedBy);
+  const status = isPendingClaim
+    ? 'pending'
+    : isOccupied
+    ? 'occupied'
+    : 'available';
+
+  const stroke = isPendingClaim
+    ? '#fbbf24'
+    : isLocalOccupant
+    ? '#38bdf8'
+    : isOccupied
+    ? '#a855f7'
+    : '#34d399';
+
+  const fill = isPendingClaim
+    ? 'rgba(251, 191, 36, 0.28)'
+    : isLocalOccupant
+    ? 'rgba(56, 189, 248, 0.22)'
+    : isOccupied
+    ? 'rgba(168, 85, 247, 0.18)'
+    : 'rgba(52, 211, 153, 0.16)';
+
+  const title = isPendingClaim
+    ? 'Claiming seat…'
+    : isLocalOccupant
+    ? 'Your seat — Click to stand up'
+    : isOccupied
+    ? `Occupied by ${occupantName || 'member'}`
+    : 'Available seat — Click to sit';
+
+  return (
+    <div
+      data-testid={`seat-marker-${seatId}`}
+      data-seat-status={status}
+      data-occupied-by={occupiedBy || ''}
+      title={title}
+      className={`flex items-center justify-center ${
+        isPendingClaim ? 'animate-pulse' : ''
+      }`}
+    >
+      <svg
+        width="44"
+        height="24"
+        viewBox="0 0 44 24"
+        className="pixel-art pointer-events-none select-none"
+        style={{ imageRendering: 'pixelated' }}
+      >
+        <polygon
+          points="22,2 41,12 22,22 3,12"
+          fill={fill}
+          stroke={stroke}
+          strokeWidth="1.5"
+          strokeDasharray={isOccupied ? undefined : '3 2'}
+        />
+        <circle cx="22" cy="12" r="2.2" fill={stroke} />
+      </svg>
+    </div>
+  );
+}
+
+/**
  * Procedural Chibi Avatar Sprite
  * Pixel-art chibi character with customizable role ('singer' | 'audience' | 'host')
- * and posture ('idle' | 'sitting' | 'singing')
+ * and posture ('idle' | 'standing' | 'walking' | 'sitting' | 'singing')
  */
 export function ProceduralChibiAvatar({
   role = 'singer',
   posture = 'idle',
-  direction: _direction = 'front',
+  direction = 'front',
   username = 'Player',
   isSpeaking = false,
   isMuted = false,
   voiceConnectionState,
+  isLocalUser = false,
 }: {
   role?: 'singer' | 'audience' | 'host';
-  posture?: 'idle' | 'sitting' | 'singing';
+  posture?: 'idle' | 'standing' | 'walking' | 'sitting' | 'singing';
   direction?: 'front' | 'left' | 'right' | 'back';
   username?: string;
   isSpeaking?: boolean;
   isMuted?: boolean;
   voiceConnectionState?: string;
+  isLocalUser?: boolean;
 }) {
   const isSinger = role === 'singer' || posture === 'singing';
-  const hairColor = role === 'host' ? '#f59e0b' : isSinger ? '#ec4899' : '#06b6d4';
-  const shirtColor = role === 'host' ? '#4f46e5' : isSinger ? '#8b5cf6' : '#059669';
+  const hairColor =
+    role === 'host'
+      ? '#f59e0b'
+      : isSinger
+      ? '#ec4899'
+      : isLocalUser
+      ? '#38bdf8'
+      : '#06b6d4';
+  const shirtColor =
+    role === 'host'
+      ? '#4f46e5'
+      : isSinger
+      ? '#8b5cf6'
+      : isLocalUser
+      ? '#0284c7'
+      : '#059669';
   const effectiveSpeaking = !isMuted && isSpeaking;
   const isVoiceConnected = voiceConnectionState === 'connected';
+  const eyeShiftX =
+    direction === 'left' ? -1.2 : direction === 'right' ? 1.2 : 0;
+  const eyeShiftY = direction === 'back' ? -0.8 : 0;
 
   return (
     <div
       data-speaking={effectiveSpeaking ? 'true' : 'false'}
       data-muted={isMuted ? 'true' : 'false'}
       data-voice-state={voiceConnectionState || 'idle'}
+      data-direction={direction}
+      data-posture={posture}
+      data-local-user={isLocalUser ? 'true' : 'false'}
       className="flex flex-col items-center pointer-events-auto cursor-pointer group"
     >
       {/* Floating Nametag */}
-      <div className="mb-0.5 px-1.5 py-0.2 rounded-full bg-black/75 backdrop-blur-xs border border-white/20 text-[9px] font-bold text-white whitespace-nowrap shadow-sm flex items-center gap-1 select-none">
+      <div
+        className={`mb-0.5 px-1.5 py-0.2 rounded-full bg-black/75 backdrop-blur-xs border ${
+          isLocalUser ? 'border-cyan-400/60' : 'border-white/20'
+        } text-[9px] font-bold text-white whitespace-nowrap shadow-sm flex items-center gap-1 select-none`}
+      >
         {isSinger && <span className="text-amber-300">★</span>}
         {isVoiceConnected && !isMuted && (
           <span
@@ -359,6 +475,9 @@ export function ProceduralChibiAvatar({
           />
         )}
         <span>{username}</span>
+        {isLocalUser && !isSinger && (
+          <span className="text-cyan-300 text-[8px]">(You)</span>
+        )}
         {isMuted && (
           <span className="text-rose-400 text-[8px] font-semibold" title="Microphone muted">
             🔇
@@ -390,6 +509,14 @@ export function ProceduralChibiAvatar({
           {posture === 'sitting' ? (
             /* Seated Legs tucked */
             <rect x="18" y="44" width="12" height="6" rx="2" fill="#1e1b4b" stroke="#312e81" strokeWidth="0.75" />
+          ) : posture === 'walking' ? (
+            /* Walking Stride Legs */
+            <g>
+              <rect x="17" y="43" width="4" height="8" rx="1" fill="#1e1b4b" />
+              <rect x="27" y="45" width="4" height="8" rx="1" fill="#1e1b4b" />
+              <rect x="15" y="49" width="6" height="3" rx="1" fill="#f8fafc" />
+              <rect x="27" y="51" width="6" height="3" rx="1" fill="#f8fafc" />
+            </g>
           ) : (
             /* Standing Legs */
             <g>
@@ -409,11 +536,11 @@ export function ProceduralChibiAvatar({
           {/* Chibi Head (Big anime/chibi proportions: ~22px diameter) */}
           <rect x="13" y="14" width="22" height="19" rx="6" fill="#fed7aa" stroke="#0f172a" strokeWidth="1" />
 
-          {/* Cute Eyes */}
-          <ellipse cx="18" cy="24" rx="2" ry="3" fill="#0f172a" />
-          <circle cx="18.5" cy="23" r="0.8" fill="#ffffff" />
-          <ellipse cx="30" cy="24" rx="2" ry="3" fill="#0f172a" />
-          <circle cx="30.5" cy="23" r="0.8" fill="#ffffff" />
+          {/* Cute Eyes with directional gaze */}
+          <ellipse cx={18 + eyeShiftX} cy={24 + eyeShiftY} rx="2" ry="3" fill="#0f172a" />
+          <circle cx={18.5 + eyeShiftX} cy={23 + eyeShiftY} r="0.8" fill="#ffffff" />
+          <ellipse cx={30 + eyeShiftX} cy={24 + eyeShiftY} rx="2" ry="3" fill="#0f172a" />
+          <circle cx={30.5 + eyeShiftX} cy={23 + eyeShiftY} r="0.8" fill="#ffffff" />
 
           {/* Cheerful Blush */}
           <circle cx="15" cy="27" r="1.5" fill="#f43f5e" opacity="0.6" />

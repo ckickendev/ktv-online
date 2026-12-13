@@ -26,6 +26,10 @@ import {
   broadcastMicRoomClosed,
 } from '../mic/mic.events.js';
 import { spatialService } from '../spatial/spatial.service.js';
+import {
+  broadcastSpatialMemberDeparted,
+  broadcastSpatialRoomClosed,
+} from '../spatial/spatial.events.js';
 import { getSocketServer } from '../../realtime/socket.server.js';
 import { getRoomChannel } from '../../realtime/room.events.js';
 import {
@@ -371,7 +375,8 @@ export class RoomService {
 
       // 8. Clean up persistent spatial member documents & room spatial coordinator on room closure
       try {
-        await spatialService.handleRoomClosed(id);
+        const spatialClosed = await spatialService.handleRoomClosed(id);
+        broadcastSpatialRoomClosed(getSocketServer(), id, spatialClosed);
       } catch (err) {
         logger.error({ err, roomId: id }, 'Error cleaning up spatial state for closed room');
       }
@@ -812,7 +817,14 @@ export class RoomService {
 
     // Delete persistent spatial state and free any occupied seat for leaving member
     try {
-      await spatialService.handleMemberDeparted(roomId, userId);
+      const spatialDeparted = await spatialService.handleMemberDeparted(roomId, userId);
+      await broadcastSpatialMemberDeparted(
+        getSocketServer(),
+        roomId,
+        userId,
+        spatialDeparted,
+        'left'
+      );
     } catch (err) {
       logger.error({ err, roomId, userId }, 'Error cleaning up spatial state on member leave');
     }
@@ -1092,7 +1104,14 @@ export class RoomService {
 
     // Delete persistent spatial state and free any occupied seat for kicked member
     try {
-      await spatialService.handleMemberDeparted(roomId, targetUserId);
+      const spatialDeparted = await spatialService.handleMemberDeparted(roomId, targetUserId);
+      await broadcastSpatialMemberDeparted(
+        getSocketServer(),
+        roomId,
+        targetUserId,
+        spatialDeparted,
+        'kicked'
+      );
     } catch (err) {
       logger.error({ err, roomId, targetUserId }, 'Error cleaning up spatial state on member kick');
     }

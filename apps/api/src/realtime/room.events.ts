@@ -17,6 +17,7 @@ import { presenceManager } from './presence.manager.js';
 import { voicePresenceStore } from '../modules/voice/voice-presence.store.js';
 import { micOwnershipService } from '../modules/mic/mic-ownership.service.js';
 import { broadcastMicLifecycleUpdate } from '../modules/mic/mic.events.js';
+import { emitInitialSpatialSnapshotOnRoomJoin } from '../modules/spatial/spatial.events.js';
 import { broadcastUserPresenceToFriends } from './friend.events.js';
 import { logger } from '../utils/logger.js';
 import { AuthenticatedSocketData } from './socket.auth.js';
@@ -222,6 +223,9 @@ export function registerRoomEvents(io: Server, socket: Socket<any, any, any, Aut
         } catch (err) {
           logger.warn({ err, roomId, userId: user.id }, 'Failed to emit initial mic:state on room:join');
         }
+
+        // Send authoritative room spatial snapshot to joining active members (S4.3)
+        await emitInitialSpatialSnapshotOnRoomJoin(socket, roomId, user.id, correlationId);
 
         ack?.({
           success: true,

@@ -121,4 +121,15 @@ export const ASSET_MANIFEST: Record<string, AssetDefinition> = {
     footprintCols: 1,
     footprintRows: 1,
   },
+  seat_hotspot: {
+    id: 'seat_hotspot',
+    name: 'Interactive Lounge Seat Cushion',
+    type: 'prop',
+    width: 44,
+    height: 24,
+    originX: 22,
+    originY: 12,
+    footprintCols: 1,
+    footprintRows: 1,
+  },
 };

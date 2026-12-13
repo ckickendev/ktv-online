@@ -36,6 +36,7 @@ import {
   RoomSpatialStateModel,
 } from './room-spatial-state.model.js';
 import { SpatialDomainError } from './spatial.errors.js';
+import { spatialPublicationCoordinator } from './spatial-publication.coordinator.js';
 import {
   MAX_BFS_PATH_STEPS,
   STEP_DURATION_MS,
@@ -408,6 +409,10 @@ export class SpatialService {
         );
       }
 
+      if (outcome.created || outcome.repaired) {
+        spatialPublicationCoordinator.noteSequentialInitialization(roomId, outcome.spatialVersion);
+      }
+
       return {
         memberState: outcome.memberState,
         spatialVersion: outcome.spatialVersion,
@@ -555,32 +560,48 @@ export class SpatialService {
         .session(session)
         .exec();
 
-      // Idempotent duplicate correlationId replay check
-      if (
-        existingMemberDoc &&
-        existingMemberDoc.lastCorrelationId === input.correlationId &&
-        existingMemberDoc.lastCommandSnapshot?.kind === 'move'
-      ) {
-        const snap = existingMemberDoc.lastCommandSnapshot;
-        return {
-          roomId: input.roomId,
-          userId: input.userId,
-          from: snap.from,
-          to: snap.to,
-          path: snap.path,
-          direction: snap.direction,
-          startedAt: snap.startedAt,
-          durationMs: snap.durationMs,
-          vacatedSeatId: snap.vacatedSeatId,
-          memberVersion: snap.memberVersion,
-          spatialVersion: snap.spatialVersion,
-          memberState: toRoomMemberSpatialStateDto(existingMemberDoc),
-        };
+      const payloadFingerprint = `move:${input.destination.col},${input.destination.row}`;
+
+      // Idempotent duplicate correlationId replay check (with payload fingerprint verification)
+      if (existingMemberDoc && existingMemberDoc.lastCorrelationId === input.correlationId) {
+        if (
+          existingMemberDoc.lastCommandSnapshot?.kind === 'move' &&
+          existingMemberDoc.lastCommandSnapshot.payloadFingerprint === payloadFingerprint
+        ) {
+          const snap = existingMemberDoc.lastCommandSnapshot;
+          return {
+            roomId: input.roomId,
+            userId: input.userId,
+            from: snap.from,
+            to: snap.to,
+            path: snap.path,
+            direction: snap.direction,
+            startedAt: snap.startedAt,
+            durationMs: snap.durationMs,
+            vacatedSeatId: snap.vacatedSeatId,
+            memberVersion: snap.memberVersion,
+            spatialVersion: snap.spatialVersion,
+            memberState: toRoomMemberSpatialStateDto(existingMemberDoc),
+          };
+        }
+
+        throw new SpatialDomainError(
+          'CORRELATION_ID_CONFLICT',
+          409,
+          'correlationId was already used with a different spatial command payload',
+          {
+            latestMemberVersion: existingMemberDoc.memberVersion,
+            latestLastClientSeq: existingMemberDoc.lastClientSeq,
+            latestSpatialVersion: coordDoc.spatialVersion,
+            syncRequired: false,
+          }
+        );
       }
 
       const baselineSpawn = selectDeterministicSpawn(layout, input.roomId, input.userId);
       const currentLastSeq = existingMemberDoc ? existingMemberDoc.lastClientSeq : 0;
       const currentMemberVer = existingMemberDoc ? existingMemberDoc.memberVersion : 0;
+      const currentExpectedMemberVer = existingMemberDoc ? existingMemberDoc.memberVersion : 1;
       const currentPosition = existingMemberDoc
         ? existingMemberDoc.position
         : baselineSpawn.position;
@@ -595,18 +616,30 @@ export class SpatialService {
         throw new SpatialDomainError(
           'STALE_CLIENT_SEQUENCE',
           409,
-          `Stale clientSeq ${input.clientSeq} (last accepted: ${currentLastSeq})`
+          `Stale clientSeq ${input.clientSeq} (last accepted: ${currentLastSeq})`,
+          {
+            latestMemberVersion: currentExpectedMemberVer,
+            latestLastClientSeq: currentLastSeq,
+            latestSpatialVersion: coordDoc.spatialVersion,
+            syncRequired: true,
+          }
         );
       }
 
       if (
         input.expectedMemberVersion !== undefined &&
-        input.expectedMemberVersion !== (existingMemberDoc ? existingMemberDoc.memberVersion : 1)
+        input.expectedMemberVersion !== currentExpectedMemberVer
       ) {
         throw new SpatialDomainError(
           'STALE_MEMBER_VERSION',
           409,
-          `Expected memberVersion ${input.expectedMemberVersion} does not match current ${existingMemberDoc ? existingMemberDoc.memberVersion : 1}`
+          `Expected memberVersion ${input.expectedMemberVersion} does not match current ${currentExpectedMemberVer}`,
+          {
+            latestMemberVersion: currentExpectedMemberVer,
+            latestLastClientSeq: currentLastSeq,
+            latestSpatialVersion: coordDoc.spatialVersion,
+            syncRequired: true,
+          }
         );
       }
 
@@ -685,6 +718,7 @@ export class SpatialService {
 
       const commandSnapshot: CachedSpatialCommandSnapshot = {
         kind: 'move',
+        payloadFingerprint,
         from: fromPos,
         to: toPos,
         path,
@@ -811,6 +845,48 @@ export class SpatialService {
         }
 
         const layout = this.resolveLayout(coordDoc.layoutId);
+        // 2. Read current member spatial state using session
+        const existingMemberDoc = await RoomMemberSpatialStateModel.findOne({
+          roomId: roomObjectId,
+          userId: userObjectId,
+        })
+          .session(session)
+          .exec();
+
+        const payloadFingerprint = `occupy_seat:${input.seatId}`;
+
+        // Idempotent duplicate correlationId replay (with payload fingerprint verification)
+        if (existingMemberDoc && existingMemberDoc.lastCorrelationId === input.correlationId) {
+          if (
+            existingMemberDoc.lastCommandSnapshot?.kind === 'occupy_seat' &&
+            existingMemberDoc.lastCommandSnapshot.payloadFingerprint === payloadFingerprint
+          ) {
+            const snap = existingMemberDoc.lastCommandSnapshot;
+            return {
+              roomId: input.roomId,
+              userId: input.userId,
+              action: 'occupied',
+              seatId: snap.seatId,
+              previousSeatId: snap.previousSeatId,
+              memberVersion: snap.memberVersion,
+              spatialVersion: snap.spatialVersion,
+              memberState: toRoomMemberSpatialStateDto(existingMemberDoc),
+            };
+          }
+
+          throw new SpatialDomainError(
+            'CORRELATION_ID_CONFLICT',
+            409,
+            'correlationId was already used with a different spatial command payload',
+            {
+              latestMemberVersion: existingMemberDoc.memberVersion,
+              latestLastClientSeq: existingMemberDoc.lastClientSeq,
+              latestSpatialVersion: coordDoc.spatialVersion,
+              syncRequired: false,
+            }
+          );
+        }
+
         const seat = getSeatDefinition(layout, input.seatId);
         if (!seat) {
           throw new SpatialDomainError(
@@ -828,52 +904,38 @@ export class SpatialService {
           );
         }
 
-        // 2. Read current member spatial state using session
-        const existingMemberDoc = await RoomMemberSpatialStateModel.findOne({
-          roomId: roomObjectId,
-          userId: userObjectId,
-        })
-          .session(session)
-          .exec();
-
-        // Idempotent duplicate correlationId replay
-        if (
-          existingMemberDoc &&
-          existingMemberDoc.lastCorrelationId === input.correlationId &&
-          existingMemberDoc.lastCommandSnapshot?.kind === 'occupy_seat'
-        ) {
-          const snap = existingMemberDoc.lastCommandSnapshot;
-          return {
-            roomId: input.roomId,
-            userId: input.userId,
-            action: 'occupied',
-            seatId: snap.seatId,
-            previousSeatId: snap.previousSeatId,
-            memberVersion: snap.memberVersion,
-            spatialVersion: snap.spatialVersion,
-            memberState: toRoomMemberSpatialStateDto(existingMemberDoc),
-          };
-        }
-
         const currentLastSeq = existingMemberDoc ? existingMemberDoc.lastClientSeq : 0;
+        const currentExpectedMemberVer = existingMemberDoc ? existingMemberDoc.memberVersion : 1;
 
         // 3. Validate command sequence, expected member version, and seat availability
         if (input.clientSeq <= currentLastSeq) {
           throw new SpatialDomainError(
             'STALE_CLIENT_SEQUENCE',
             409,
-            `Stale clientSeq ${input.clientSeq} (last accepted: ${currentLastSeq})`
+            `Stale clientSeq ${input.clientSeq} (last accepted: ${currentLastSeq})`,
+            {
+              latestMemberVersion: currentExpectedMemberVer,
+              latestLastClientSeq: currentLastSeq,
+              latestSpatialVersion: coordDoc.spatialVersion,
+              syncRequired: true,
+            }
           );
         }
 
         if (
           input.expectedMemberVersion !== undefined &&
-          input.expectedMemberVersion !== (existingMemberDoc ? existingMemberDoc.memberVersion : 1)
+          input.expectedMemberVersion !== currentExpectedMemberVer
         ) {
           throw new SpatialDomainError(
             'STALE_MEMBER_VERSION',
             409,
-            `Expected memberVersion ${input.expectedMemberVersion} does not match current ${existingMemberDoc ? existingMemberDoc.memberVersion : 1}`
+            `Expected memberVersion ${input.expectedMemberVersion} does not match current ${currentExpectedMemberVer}`,
+            {
+              latestMemberVersion: currentExpectedMemberVer,
+              latestLastClientSeq: currentLastSeq,
+              latestSpatialVersion: coordDoc.spatialVersion,
+              syncRequired: true,
+            }
           );
         }
 
@@ -923,6 +985,7 @@ export class SpatialService {
 
         const commandSnapshot: CachedSpatialCommandSnapshot = {
           kind: 'occupy_seat',
+          payloadFingerprint,
           action: 'occupied',
           seatId: seat.id,
           previousSeatId,
@@ -1063,45 +1126,91 @@ export class SpatialService {
         .session(session)
         .exec();
 
-      // Idempotent duplicate correlationId replay
-      if (
-        existingMemberDoc &&
-        existingMemberDoc.lastCorrelationId === input.correlationId &&
-        existingMemberDoc.lastCommandSnapshot?.kind === 'vacate_seat'
-      ) {
-        const snap = existingMemberDoc.lastCommandSnapshot;
-        return {
-          roomId: input.roomId,
-          userId: input.userId,
-          action: 'vacated',
-          seatId: null,
-          previousSeatId: snap.previousSeatId,
-          memberVersion: snap.memberVersion,
-          spatialVersion: snap.spatialVersion,
-          memberState: toRoomMemberSpatialStateDto(existingMemberDoc),
-        };
+      const payloadFingerprint = `vacate_seat:${input.seatId ?? ''}`;
+
+      // Idempotent duplicate correlationId replay (with payload fingerprint verification)
+      if (existingMemberDoc && existingMemberDoc.lastCorrelationId === input.correlationId) {
+        if (
+          existingMemberDoc.lastCommandSnapshot?.kind === 'vacate_seat' &&
+          existingMemberDoc.lastCommandSnapshot.payloadFingerprint === payloadFingerprint
+        ) {
+          const snap = existingMemberDoc.lastCommandSnapshot;
+          return {
+            roomId: input.roomId,
+            userId: input.userId,
+            action: 'vacated',
+            seatId: null,
+            previousSeatId: snap.previousSeatId,
+            memberVersion: snap.memberVersion,
+            spatialVersion: snap.spatialVersion,
+            memberState: toRoomMemberSpatialStateDto(existingMemberDoc),
+          };
+        }
+
+        throw new SpatialDomainError(
+          'CORRELATION_ID_CONFLICT',
+          409,
+          'correlationId was already used with a different spatial command payload',
+          {
+            latestMemberVersion: existingMemberDoc.memberVersion,
+            latestLastClientSeq: existingMemberDoc.lastClientSeq,
+            latestSpatialVersion: coordDoc.spatialVersion,
+            syncRequired: false,
+          }
+        );
+      }
+
+      if (input.seatId !== undefined) {
+        const targetSeat = getSeatDefinition(layout, input.seatId);
+        if (!targetSeat) {
+          throw new SpatialDomainError(
+            'SEAT_NOT_FOUND',
+            404,
+            `Seat "${input.seatId}" does not exist in layout "${layout.id}"`
+          );
+        }
+        if (existingMemberDoc?.seatId && existingMemberDoc.seatId !== input.seatId) {
+          throw new SpatialDomainError(
+            'INVALID_SPATIAL_STATE',
+            409,
+            `Member is seated in "${existingMemberDoc.seatId}", not "${input.seatId}"`
+          );
+        }
       }
 
       const baselineSpawn = selectDeterministicSpawn(layout, input.roomId, input.userId);
       const currentLastSeq = existingMemberDoc ? existingMemberDoc.lastClientSeq : 0;
+      const currentExpectedMemberVer = existingMemberDoc ? existingMemberDoc.memberVersion : 1;
 
       // 3. Validate command sequence and expected member version
       if (input.clientSeq <= currentLastSeq) {
         throw new SpatialDomainError(
           'STALE_CLIENT_SEQUENCE',
           409,
-          `Stale clientSeq ${input.clientSeq} (last accepted: ${currentLastSeq})`
+          `Stale clientSeq ${input.clientSeq} (last accepted: ${currentLastSeq})`,
+          {
+            latestMemberVersion: currentExpectedMemberVer,
+            latestLastClientSeq: currentLastSeq,
+            latestSpatialVersion: coordDoc.spatialVersion,
+            syncRequired: true,
+          }
         );
       }
 
       if (
         input.expectedMemberVersion !== undefined &&
-        input.expectedMemberVersion !== (existingMemberDoc ? existingMemberDoc.memberVersion : 1)
+        input.expectedMemberVersion !== currentExpectedMemberVer
       ) {
         throw new SpatialDomainError(
           'STALE_MEMBER_VERSION',
           409,
-          `Expected memberVersion ${input.expectedMemberVersion} does not match current ${existingMemberDoc ? existingMemberDoc.memberVersion : 1}`
+          `Expected memberVersion ${input.expectedMemberVersion} does not match current ${currentExpectedMemberVer}`,
+          {
+            latestMemberVersion: currentExpectedMemberVer,
+            latestLastClientSeq: currentLastSeq,
+            latestSpatialVersion: coordDoc.spatialVersion,
+            syncRequired: true,
+          }
         );
       }
 
@@ -1137,6 +1246,7 @@ export class SpatialService {
 
       const commandSnapshot: CachedSpatialCommandSnapshot = {
         kind: 'vacate_seat',
+        payloadFingerprint,
         action: 'vacated',
         seatId: null,
         previousSeatId,
@@ -1267,10 +1377,16 @@ export class SpatialService {
   /**
    * Lifecycle cleanup on room closure: atomically purges all member spatial documents
    * and the room spatial coordinator document in a single transaction.
+   * Returns `closed: true` only on the first call that actually removed spatial documents,
+   * preventing duplicate `spatial:room:closed` broadcasts across multiple teardown paths.
    */
-  public async handleRoomClosed(roomId: string): Promise<{ deletedMembersCount: number }> {
+  public async handleRoomClosed(roomId: string): Promise<{
+    closed: boolean;
+    deletedMembersCount: number;
+    finalSpatialVersion: number | null;
+  }> {
     if (!Types.ObjectId.isValid(roomId)) {
-      return { deletedMembersCount: 0 };
+      return { closed: false, deletedMembersCount: 0, finalSpatialVersion: null };
     }
 
     const roomObjectId = new Types.ObjectId(roomId);
@@ -1281,9 +1397,18 @@ export class SpatialService {
         { session }
       ).exec();
 
-      await RoomSpatialStateModel.deleteOne({ roomId: roomObjectId }, { session }).exec();
+      const deletedCoord = await RoomSpatialStateModel.findOneAndDelete(
+        { roomId: roomObjectId },
+        { session }
+      ).exec();
 
-      return { deletedMembersCount: memberDeleteRes.deletedCount };
+      const closed = memberDeleteRes.deletedCount > 0 || deletedCoord !== null;
+
+      return {
+        closed,
+        deletedMembersCount: memberDeleteRes.deletedCount,
+        finalSpatialVersion: deletedCoord?.spatialVersion ?? null,
+      };
     });
   }
 

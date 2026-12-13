@@ -11,6 +11,13 @@ import { registerFriendEvents, getUserChannel, broadcastUserPresenceToFriends } 
 import { registerVoiceEvents } from './voice.events.js';
 import { registerMicEvents } from '../modules/mic/mic.events.js';
 import { micOwnershipService } from '../modules/mic/mic-ownership.service.js';
+import {
+  broadcastSpatialMemberDeparted,
+  broadcastSpatialRoomClosed,
+  registerSpatialEvents,
+  resetSpatialRealtimeTrackers,
+} from '../modules/spatial/spatial.events.js';
+import { spatialService } from '../modules/spatial/spatial.service.js';
 import { globalPresenceManager } from './global-presence.manager.js';
 import {
   registerKaraokeEvents,
@@ -101,6 +108,9 @@ export function createSocketServer(
 
     // Register authoritative virtual microphone ownership handlers
     registerMicEvents(io, socket);
+
+    // Register authoritative multiplayer spatial synchronization handlers
+    registerSpatialEvents(io, socket);
   });
 
   ioInstance = io;
@@ -138,6 +148,14 @@ export async function broadcastRoomClosed(roomId: string, reason = 'Room has bee
     await micOwnershipService.handleRoomClosed(roomId);
   } catch (err) {
     logger.error({ err, roomId }, 'Error cleaning up mic ownership for closed room');
+  }
+
+  // Idempotently clean up persistent spatial state and broadcast spatial:room:closed once
+  try {
+    const spatialClosed = await spatialService.handleRoomClosed(roomId);
+    broadcastSpatialRoomClosed(ioInstance, roomId, spatialClosed);
+  } catch (err) {
+    logger.error({ err, roomId }, 'Error cleaning up spatial state for closed room');
   }
 
   // Clear presence state for this room
@@ -189,6 +207,14 @@ export async function evictKickedMember(
     }
   } catch (err) {
     logger.error({ err, roomId, userId }, 'Error cleaning up karaoke for kicked member');
+  }
+
+  // 3b. Idempotently clean up kicked member's spatial state and broadcast spatial:member:departed once
+  try {
+    const spatialDeparted = await spatialService.handleMemberDeparted(roomId, userId);
+    await broadcastSpatialMemberDeparted(ioInstance, roomId, userId, spatialDeparted, 'kicked');
+  } catch (err) {
+    logger.error({ err, roomId, userId }, 'Error cleaning up spatial state for kicked member');
   }
 
   // 4. Broadcast member:left to remaining occupants
@@ -255,6 +281,7 @@ export function closeSocketServer(): Promise<void> {
 
     presenceManager.clear();
     globalPresenceManager.clear();
+    resetSpatialRealtimeTrackers();
     ioInstance.close((err) => {
       if (err) {
         logger.error({ err }, 'Error closing Socket.IO server');

@@ -19,6 +19,7 @@ import {
   ProceduralSpeaker,
   ProceduralMicrophoneStand,
   ProceduralChibiAvatar,
+  ProceduralSeatHotspot,
 } from '../../assets/procedural-sprites';
 
 interface SceneRendererProps {
@@ -160,11 +161,24 @@ function renderEntitySprite(
       return (
         <ProceduralChibiAvatar
           role="audience"
-          posture="sitting"
+          posture={entity.avatarPosture ?? 'sitting'}
+          direction={entity.direction ?? 'front'}
           username={entity.displayName || 'Lounge Friend'}
           isSpeaking={options.voiceState?.isSpeaking}
           isMuted={options.voiceState?.isMuted}
           voiceConnectionState={options.voiceState?.connectionState}
+          isLocalUser={entity.isLocalUser}
+        />
+      );
+
+    case 'seat_hotspot':
+      return (
+        <ProceduralSeatHotspot
+          seatId={entity.seatMeta?.seatId ?? entity.id}
+          occupiedBy={entity.seatMeta?.occupiedBy ?? null}
+          occupantName={entity.seatMeta?.occupantName ?? null}
+          isLocalOccupant={entity.seatMeta?.isLocalOccupant}
+          isPendingClaim={entity.seatMeta?.isPendingClaim}
         />
       );
 

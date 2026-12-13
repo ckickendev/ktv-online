@@ -68,6 +68,25 @@ export type SceneEntityType =
   | 'seat'
   | 'effect';
 
+export type SceneAvatarDirection = 'front' | 'left' | 'right' | 'back';
+
+export type SceneAvatarPosture =
+  | 'idle'
+  | 'standing'
+  | 'walking'
+  | 'sitting'
+  | 'singing';
+
+export interface SceneSeatMetadata {
+  seatId: string;
+  seatType: 'sofa' | 'vip' | 'stage';
+  occupiedBy: string | null;
+  occupantName?: string | null;
+  isLocalOccupant?: boolean;
+  isPendingClaim?: boolean;
+  enabled: boolean;
+}
+
 export interface SceneEntity {
   id: string;
   type: SceneEntityType;
@@ -79,6 +98,10 @@ export interface SceneEntity {
   zIndex?: number;
   userId?: string;
   displayName?: string;
+  direction?: SceneAvatarDirection;
+  avatarPosture?: SceneAvatarPosture;
+  isLocalUser?: boolean;
+  seatMeta?: SceneSeatMetadata;
 }
 
 export interface CameraState {

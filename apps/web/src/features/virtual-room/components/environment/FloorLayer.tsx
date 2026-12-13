@@ -9,12 +9,16 @@ interface FloorLayerProps {
   onTileClick?: (col: number, row: number) => void;
   selectedTile?: { col: number; row: number } | null;
   hoveredTile?: { col: number; row: number } | null;
+  pendingDestinationTile?: { col: number; row: number } | null;
+  blockedTileKeys?: ReadonlySet<string>;
 }
 
 export const FloorLayer = memo(function FloorLayer({
   onTileClick,
   selectedTile,
   hoveredTile,
+  pendingDestinationTile,
+  blockedTileKeys,
 }: FloorLayerProps) {
   const tiles: React.ReactNode[] = [];
 
@@ -30,10 +34,19 @@ export const FloorLayer = memo(function FloorLayer({
 
       const isSelected = selectedTile?.col === col && selectedTile?.row === row;
       const isHovered = hoveredTile?.col === col && hoveredTile?.row === row;
+      const isPendingDestination =
+        pendingDestinationTile?.col === col &&
+        pendingDestinationTile?.row === row;
+      const isBlocked = blockedTileKeys
+        ? blockedTileKeys.has(`${col},${row}`)
+        : false;
 
       tiles.push(
         <div
           key={`floor_${col}_${row}`}
+          data-testid={`floor-tile-${col}-${row}`}
+          data-walkable={isBlocked ? 'false' : 'true'}
+          data-pending-destination={isPendingDestination ? 'true' : 'false'}
           style={{
             position: 'absolute',
             left: `${x}px`,
@@ -42,14 +55,23 @@ export const FloorLayer = memo(function FloorLayer({
             height: '32px',
             transform: 'translate(-50%, 0)', // Center tile horizontally on isometric coordinate
           }}
-          className="cursor-pointer transition-transform hover:brightness-125"
+          className={`transition-transform ${
+            isBlocked
+              ? 'cursor-not-allowed'
+              : 'cursor-pointer hover:brightness-125'
+          }`}
           onClick={() => onTileClick?.(col, row)}
-          title={`Tile (${col}, ${row})`}
+          title={
+            isBlocked
+              ? `Blocked Tile (${col}, ${row})`
+              : `Tile (${col}, ${row})`
+          }
         >
           <ProceduralFloorTile
             variant={variant}
             isSelected={isSelected}
             isHovered={isHovered}
+            isPendingDestination={isPendingDestination}
           />
         </div>
       );

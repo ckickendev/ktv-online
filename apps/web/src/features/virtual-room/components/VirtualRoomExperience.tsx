@@ -6,6 +6,10 @@ import {
   Info,
   Maximize2,
   Minimize2,
+  RefreshCw,
+  Armchair,
+  Footprints,
+  AlertTriangle,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { SceneViewport } from './scene/SceneViewport';
@@ -15,11 +19,13 @@ import {
   StagePresentation,
   VirtualRoomVoiceMap,
 } from '../engine/scene-types';
+import type { SpatialSceneBinding } from '@/features/spatial/spatial.types';
 
 interface VirtualRoomExperienceProps {
   roomId?: string;
   roomName?: string;
   stagePresentation?: StagePresentation;
+  spatial?: SpatialSceneBinding;
   currentSongTitle?: string | null;
   currentSingerName?: string | null;
   currentSingerId?: string | null;
@@ -34,6 +40,7 @@ export function VirtualRoomExperience({
   roomId: _roomId,
   roomName: _roomName,
   stagePresentation,
+  spatial,
   currentSongTitle,
   currentSingerName,
   currentSingerId,
@@ -65,15 +72,25 @@ export function VirtualRoomExperience({
       };
     });
   }, [stagePresentation]);
+  const localSpatialMember = spatial?.localUserId
+    ? spatial.members.find((m) => m.userId === spatial.localUserId) ?? null
+    : null;
+  const isLocalSeated = Boolean(
+    localSpatialMember &&
+    localSpatialMember.posture === 'sitting' &&
+    localSpatialMember.seatId
+  );
 
   const handleTileClick = (col: number, row: number) => {
     setSelectedCoords({ col, row });
     setSelectedEntity(null);
   };
 
-  const handleEntitySelect = (entity: SceneEntity) => {
+  const handleEntitySelect = (entity: SceneEntity | null) => {
     setSelectedEntity(entity);
-    setSelectedCoords(null);
+    if (entity) {
+      setSelectedCoords(null);
+    }
   };
 
   return (
@@ -86,6 +103,7 @@ export function VirtualRoomExperience({
         <SceneViewport>
           <RoomScene
             stagePresentation={stagePresentation}
+            spatial={spatial}
             currentSongTitle={currentSongTitle}
             currentSingerName={currentSingerName}
             currentSingerId={currentSingerId}
@@ -96,6 +114,136 @@ export function VirtualRoomExperience({
             onEntitySelect={handleEntitySelect}
           />
         </SceneViewport>
+
+        {/* Minimal S4.4 Spatial Status, Seat Controls & Pending Command Feedback */}
+        {spatial && (
+          <div
+            data-testid="spatial-hud-strip"
+            className="absolute top-12 left-3 z-30 flex flex-wrap items-center gap-1.5 max-w-[75%]"
+          >
+            <div
+              data-testid="spatial-sync-badge"
+              data-sync-status={spatial.syncStatus}
+              className={cn(
+                'px-2.5 py-1 rounded-lg backdrop-blur-md border text-[10px] font-semibold flex items-center gap-1.5 shadow-lg',
+                spatial.syncStatus === 'synced'
+                  ? 'bg-black/70 border-emerald-500/30 text-emerald-300'
+                  : spatial.syncStatus === 'resyncing' ||
+                    spatial.syncStatus === 'reconnecting' ||
+                    spatial.syncStatus === 'loading'
+                    ? 'bg-amber-950/80 border-amber-500/40 text-amber-200 animate-pulse'
+                    : 'bg-rose-950/80 border-rose-500/40 text-rose-200'
+              )}
+            >
+              <span
+                className={cn(
+                  'w-1.5 h-1.5 rounded-full',
+                  spatial.syncStatus === 'synced'
+                    ? 'bg-emerald-400'
+                    : spatial.syncStatus === 'resyncing' ||
+                      spatial.syncStatus === 'reconnecting' ||
+                      spatial.syncStatus === 'loading'
+                      ? 'bg-amber-400'
+                      : 'bg-rose-400'
+                )}
+              />
+              <span>
+                {spatial.syncStatus === 'synced'
+                  ? `Floor Synced (${spatial.seats.filter((s) => s.enabled && !s.occupiedBy).length}/${spatial.seats.filter((s) => s.enabled).length} seats open)`
+                  : spatial.syncStatus === 'loading'
+                    ? 'Loading lounge positions…'
+                    : spatial.syncStatus === 'reconnecting'
+                      ? 'Reconnecting lounge…'
+                      : spatial.syncStatus === 'resyncing'
+                        ? 'Re-syncing positions…'
+                        : 'Floor sync paused'}
+              </span>
+              {spatial.syncStatus !== 'synced' && spatial.syncStatus !== 'closed' && (
+                <button
+                  type="button"
+                  data-testid="spatial-resync-btn"
+                  onClick={spatial.onManualResync}
+                  className="ml-0.5 p-0.5 rounded hover:bg-white/15 transition-colors"
+                  title="Re-sync lounge positions"
+                >
+                  <RefreshCw className="w-2.5 h-2.5" />
+                </button>
+              )}
+            </div>
+
+            {isLocalSeated && localSpatialMember?.seatId && (
+              <button
+                type="button"
+                data-testid="spatial-stand-up-btn"
+                disabled={
+                  !spatial.canInteract || spatial.pendingSeatAction === 'vacate'
+                }
+                onClick={() =>
+                  spatial.onVacateSeat(localSpatialMember.seatId ?? undefined)
+                }
+                className="px-2.5 py-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/40 text-cyan-200 text-[10px] font-semibold flex items-center gap-1 shadow-lg transition-colors disabled:opacity-50"
+              >
+                <Armchair className="w-3 h-3 text-cyan-300" />
+                <span>
+                  {spatial.pendingSeatAction === 'vacate'
+                    ? 'Standing…'
+                    : 'Stand Up'}
+                </span>
+              </button>
+            )}
+
+            {spatial.pendingMoveDestination && (
+              <div
+                data-testid="spatial-pending-move-badge"
+                className="px-2 py-1 rounded-lg bg-emerald-950/80 border border-emerald-400/40 text-emerald-200 text-[10px] font-medium flex items-center gap-1 shadow-lg animate-pulse"
+              >
+                <Footprints className="w-3 h-3 text-emerald-300" />
+                <span>
+                  Walking to [{spatial.pendingMoveDestination.col},{' '}
+                  {spatial.pendingMoveDestination.row}]…
+                </span>
+              </div>
+            )}
+
+            {spatial.pendingSeatAction === 'occupy' && spatial.pendingSeatId && (
+              <div
+                data-testid="spatial-pending-seat-badge"
+                className="px-2 py-1 rounded-lg bg-amber-950/80 border border-amber-400/40 text-amber-200 text-[10px] font-medium flex items-center gap-1 shadow-lg animate-pulse"
+              >
+                <Armchair className="w-3 h-3 text-amber-300" />
+                <span>Claiming seat…</span>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Seat Conflict & Spatial Interaction Notice */}
+        {spatial?.interactionNotice && (
+          <div
+            data-testid="spatial-notice-banner"
+            data-notice-kind={spatial.interactionNotice.kind}
+            data-notice-code={spatial.interactionNotice.code || ''}
+            className={cn(
+              'absolute bottom-14 left-1/2 -translate-x-1/2 z-30 px-3 py-1.5 rounded-xl backdrop-blur-md border text-xs shadow-xl flex items-center gap-2',
+              spatial.interactionNotice.kind === 'conflict'
+                ? 'bg-amber-950/90 border-amber-400/40 text-amber-100'
+                : spatial.interactionNotice.kind === 'error'
+                  ? 'bg-rose-950/90 border-rose-400/40 text-rose-100'
+                  : 'bg-slate-900/90 border-cyan-400/30 text-cyan-100'
+            )}
+          >
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-300" />
+            <span>{spatial.interactionNotice.message}</span>
+            <button
+              type="button"
+              onClick={spatial.onDismissNotice}
+              className="text-slate-300 hover:text-white ml-1 text-xs"
+              aria-label="Dismiss spatial notice"
+            >
+              ✕
+            </button>
+          </div>
+        )}
 
         {/* Selected Entity / Tile Status Pill Overlay */}
         {(selectedEntity || selectedCoords) && (
